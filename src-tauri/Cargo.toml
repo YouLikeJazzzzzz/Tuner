@@ -12,7 +12,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["macos-private-api"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["net", "rt", "macros", "process", "fs", "time"] }
@@ -24,6 +24,11 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "linux-
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 tauri-plugin-libmpv = "0.3.2"
+
+# Used on macOS to preload the bundled libmpv + wrapper by absolute path so the
+# plugin's bare-name dlopen fallbacks resolve to them (no manual install).
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 
 [profile.release]
 codegen-units = 1

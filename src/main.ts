@@ -1210,9 +1210,7 @@ function renderSettings() {
       ${toggleRow("autoplayNext", "Autoplay next episode", "Continue to the next episode automatically.", s.autoplayNext)}
       ${toggleRow("rememberVolume", "Remember volume", "Keep the same volume between sessions.", s.rememberVolume)}
       ${toggleRow("forceTranscode", "Always convert video", "Skip direct play and always use the converter. Slower to start, but most consistent.", s.forceTranscode)}
-      <!-- Native player (libmpv) toggle hidden: it needed a manual mpv install, and the
-           fMP4/HEVC remux path now gives native hardware decode on macOS with nothing to install.
-           Code left dormant (useMpv defaults off) in case we bundle mpv later. -->
+      ${toggleRow("useMpv", "Native player (beta)", "macOS only. Plays MKV/HEVC/AC3 directly with a bundled engine instead of converting. Experimental — turn off if a video won't start.", s.useMpv)}
 
       <h3>Home rails</h3>
       <p class="app-hint">Choose which rows appear on the Home screen.</p>
@@ -2157,8 +2155,10 @@ function playVod(item: Item, title: string, startAt: number, durationSecs = 0) {
     currentUpstream = url;
     vod = { item, upstream: url, durationSecs, startAt, stage: "direct", offset: 0, audioIdx: null, subIdx: null };
     updateTrackButtons(); // show the Subtitles button for movies/episodes
-    // Native engine (mpv) path: no transcode, plays the file as-is.
-    if (settings().useMpv) {
+    // Native engine (mpv) path: no transcode, plays the file as-is. Only on the
+    // macOS/WebKit webview, which is the platform that can't demux MKV itself;
+    // Windows (Chromium) already direct-plays, so the toggle is a no-op there.
+    if (settings().useMpv && IS_WEBKIT) {
       void startMpv(url, startAt);
       return;
     }

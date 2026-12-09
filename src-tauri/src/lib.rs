@@ -30,6 +30,45 @@ struct AppState {
 /// Finds an ffmpeg binary: an explicit override, then one bundled as a resource
 /// next to the app, then whatever is on PATH. Returns the path it will use (if
 /// any) plus a report of every candidate tried, for diagnostics.
+/// Preload the bundled libmpv and its wrapper from `Contents/Resources/lib`.
+///
+/// The plugin searches only next to the executable for `libmpv-wrapper.dylib`
+/// and then falls back to loading it by bare name; the wrapper in turn
+/// `dlopen`s `libmpv.dylib` by bare name. Neither bare name is on the loader's
+/// search path inside a packaged `.app`. By `dlopen`ing both from the resource
+/// dir with `RTLD_GLOBAL` here (libmpv first), the already-loaded images satisfy
+/// those later bare-name lookups. Best-effort: on any failure the app simply
+/// falls back to the ffmpeg transcode path.
+#[cfg(target_os = "macos")]
+fn preload_mpv_libs(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    let Ok(dir) = app.path().resource_dir() else {
+        return;
+    };
+    let libdir = dir.join("lib");
+    // libmpv must be resident before the wrapper tries to resolve it.
+    for name in ["libmpv.dylib", "libmpv-wrapper.dylib"] {
+        let path = libdir.join(name);
+        let Ok(cpath) = std::ffi::CString::new(path.to_string_lossy().as_bytes()) else {
+            continue;
+        };
+        unsafe {
+            let handle = libc::dlopen(cpath.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL);
+            if handle.is_null() {
+                let err = libc::dlerror();
+                let msg = if err.is_null() {
+                    "unknown error".to_string()
+                } else {
+                    std::ffi::CStr::from_ptr(err).to_string_lossy().into_owned()
+                };
+                eprintln!("[mpv] preload failed for {}: {}", path.display(), msg);
+            } else {
+                eprintln!("[mpv] preloaded {}", path.display());
+            }
+        }
+    }
+}
+
 fn resolve_ffmpeg(app: &tauri::App) -> (Option<String>, String) {
     let exe = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
@@ -418,6 +457,14 @@ pub fn run() {
         // JS API; requires a transparent window and the libmpv wrapper in lib/.
         .plugin(tauri_plugin_libmpv::init())
         .setup(|app| {
+            // Bundled native player: the tauri-plugin-libmpv wrapper (and the
+            // wrapper's own dlopen of libmpv) fall back to a bare dylib name,
+            // which won't find our copies under Contents/Resources/lib. Preload
+            // both by absolute path with RTLD_GLOBAL first so those bare-name
+            // lookups resolve to the bundled libraries — no Terminal install.
+            #[cfg(target_os = "macos")]
+            preload_mpv_libs(app.handle());
+
             let http = reqwest::Client::builder()
                 // Many IPTV servers reject unknown clients; present as a common player.
                 .user_agent("VLC/3.0.21 LibVLC/3.0.21")
