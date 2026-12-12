@@ -1755,7 +1755,12 @@ function stopPlayback() {
 
 /** Shows native controls for direct/live playback, or the custom strip (with a
  *  working seek bar) while transcoding. */
+// WebKit's built-in <video> controls (live TV / direct play) hide on their own
+// schedule, which left their volume and fullscreen buttons up after Tuner's
+// chrome had faded. Track them so the idle timer hides them too.
+let nativeCtl = false;
 function setNativeControls(native: boolean) {
+  nativeCtl = native;
   video.controls = native;
   $("tbar").classList.toggle("hidden", native);
   if (!native) updateTbar();
@@ -1766,6 +1771,7 @@ function openPlayer(title: string) {
   $("p-title").textContent = title;
   $("p-epg").textContent = "";
   hideError();
+  nativeCtl = true;
   video.controls = true;
   $("tbar").classList.add("hidden");
   $("player").classList.remove("hidden");
@@ -1832,10 +1838,12 @@ function controlsPinned(): boolean {
 
 function showControls() {
   $("player").classList.remove("idle");
+  if (nativeCtl && !video.controls) video.controls = true;
   clearTimeout(idleTimer);
   idleTimer = window.setTimeout(() => {
     if (!$("player").classList.contains("hidden") && !controlsPinned()) {
       $("player").classList.add("idle");
+      if (nativeCtl) video.controls = false;
     }
   }, 3000);
 }
@@ -1844,6 +1852,7 @@ function stopControlsIdle() {
   clearTimeout(idleTimer);
   idleTimer = 0;
   $("player").classList.remove("idle");
+  if (nativeCtl) video.controls = true;
 }
 
 $("player").addEventListener("mousemove", showControls);
