@@ -13,8 +13,7 @@
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
     "hls.js": "^1.6.0",
-    "mpegts.js": "^1.8.0",
-    "tauri-plugin-libmpv-api": "^0.3.2"
+    "mpegts.js": "^1.8.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.12.6",

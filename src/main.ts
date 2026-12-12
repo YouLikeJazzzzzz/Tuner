@@ -19,6 +19,11 @@ import {
   mpvSetVolume,
   mpvStop,
   mpvTogglePause,
+  mpvSetAudio,
+  mpvSetSub,
+  mpvTracks,
+  mpvSetVideoArea,
+  mpvBuffering,
 } from "./mpv";
 
 // ---------- Types ----------
@@ -1726,6 +1731,7 @@ function stopMediaOnly() {
 
 function stopPlayback() {
   if (mpvActive()) void mpvStop();
+  mpvMuted = false;
   document.body.classList.remove("mpv-playing");
   stopMediaOnly();
   clearInterval(epgTimer);
@@ -1780,6 +1786,7 @@ video.addEventListener("volumechange", () => {
 function closePlayer() {
   saveResume();
   stopPlayback();
+  if (windowFs) void toggleWindowFullscreen();
   closeBrowse();
   stopControlsIdle();
   browseCtx = null;
@@ -1788,9 +1795,23 @@ function closePlayer() {
 
 // ---------- In-player browse drawer ----------
 
+// Window-level fullscreen, used while the native player is up: WebKit's HTML
+// element fullscreen moves the webview into a separate fullscreen window, which
+// would leave mpv's picture (drawn in the main window) behind.
+let windowFs = false;
+async function toggleWindowFullscreen(): Promise<void> {
+  windowFs = await invoke<boolean>("toggle_window_fullscreen").catch(() => windowFs);
+}
 function playerFullscreen() {
-  if (document.fullscreenElement) document.exitFullscreen();
-  else $("player").requestFullscreen().catch(() => {});
+  if (document.fullscreenElement) {
+    document.exitFullscreen();
+    return;
+  }
+  if (mpvActive() || windowFs) {
+    void toggleWindowFullscreen();
+    return;
+  }
+  $("player").requestFullscreen().catch(() => {});
 }
 
 // ---------- Auto-hiding controls ----------
@@ -1801,7 +1822,7 @@ let idleTimer = 0;
 
 function controlsPinned(): boolean {
   return (
-    video.paused ||
+    (mpvActive() ? mpvPaused() : video.paused) ||
     browseOpen ||
     !$("audio-menu").classList.contains("hidden") ||
     !$("sub-menu").classList.contains("hidden") ||
@@ -2188,48 +2209,102 @@ async function startMpv(url: string, startAt: number): Promise<void> {
   document.body.classList.add("mpv-playing");
   setNativeControls(false); // show the custom tbar (seek / play / volume)
   const vol = settings().rememberVolume ? store.get<number>("volume", 1) : video.volume;
+  $<HTMLInputElement>("t-vol").value = String(vol);
+  $("t-mute").textContent = vol === 0 ? "🔇" : "🔊";
+  audioTracks = [];
+  subTracks = [];
+  tracksFor = "";
+  updateTrackButtons();
   const ok = await mpvPlay(proxied(url), startAt, Math.min(1, Math.max(0, vol)), playbackSpeed());
-  if (!vod) return; // superseded while awaiting
-  if (!ok) {
-    // mpv unavailable: drop the overlay and use the normal pipeline instead.
-    document.body.classList.remove("mpv-playing");
-    if (transcodeReady && (settings().forceTranscode || mustTranscode(vod.item.ext))) {
-      void startTranscode("audio", startAt);
-    } else {
-      setNativeControls(true);
-      video.src = proxied(url);
-      if (startAt > 0) video.addEventListener("loadedmetadata", () => (video.currentTime = startAt), { once: true });
-      video.play().catch(() => {});
-      armWatchdog(IS_WEBKIT ? 3500 : 6000);
-    }
-    return;
-  }
-  hideLoading();
+  if (!vod || vod.upstream !== url) return; // superseded while awaiting
+  if (!ok) return mpvFallback(startAt);
+  syncMpvVideoArea();
   $("speed-label").textContent = speedText(playbackSpeed());
+}
+
+/** mpv couldn't start or couldn't open this file: drop the overlay and play it
+ *  through the normal pipeline (transcode or the webview's own decoder). */
+function mpvFallback(startAt: number) {
+  if (!vod) return;
+  void mpvStop();
+  document.body.classList.remove("mpv-playing");
+  const url = vod.upstream;
+  if (transcodeReady && (settings().forceTranscode || mustTranscode(vod.item.ext))) {
+    void startTranscode("audio", startAt);
+  } else {
+    setNativeControls(true);
+    video.src = proxied(url);
+    if (startAt > 0) video.addEventListener("loadedmetadata", () => (video.currentTime = startAt), { once: true });
+    video.play().catch(() => {});
+    armWatchdog(IS_WEBKIT ? 3500 : 6000);
+  }
+}
+
+/** Keeps mpv's picture inside the player's video area (between the title bar
+ *  and the control strip) instead of under the HTML chrome. */
+function syncMpvVideoArea() {
+  if (!mpvActive()) return;
+  const r = video.getBoundingClientRect();
+  const W = window.innerWidth || 1;
+  const H = window.innerHeight || 1;
+  mpvSetVideoArea(r.left / W, r.top / H, (W - r.right) / W, (H - r.bottom) / H);
+}
+window.addEventListener("resize", () => syncMpvVideoArea());
+
+/** Loads mpv's own track list into the Audio / Subtitles menus. */
+async function loadMpvTracks() {
+  const list = await mpvTracks();
+  if (!mpvActive() || !vod) return;
+  audioTracks = list.filter((t) => t.kind === "audio").map((t) => ({ i: t.id, lang: t.lang, codec: t.codec }));
+  subTracks = list.filter((t) => t.kind === "sub").map((t) => ({ i: t.id, lang: t.lang, codec: t.codec, text: true }));
+  const a = list.find((t) => t.kind === "audio" && t.selected);
+  const sub = list.find((t) => t.kind === "sub" && t.selected);
+  vod.audioIdx = a ? a.id : null;
+  vod.subIdx = sub ? sub.id : null;
+  tracksFor = vod.upstream;
+  updateTrackButtons();
 }
 
 // Mirror mpv's playback state into the control strip, and handle end-of-file
 // (resume reset + autoplay-next), matching the <video> "ended" behaviour.
 let mpvLastSave = 0;
-mpvOn(
-  () => {
+let mpvWasPaused = false;
+mpvOn({
+  update: () => {
     if (!mpvActive()) return;
     updateTbar();
-    if (mpvCurrentTime() > 0.6) hideLoading();
+    if (mpvBuffering()) showLoading();
+    else if (mpvCurrentTime() > 0 || mpvPaused()) hideLoading();
+    // Keep the controls up while paused, like the <video> path does.
+    if (mpvPaused() !== mpvWasPaused) {
+      mpvWasPaused = mpvPaused();
+      showControls();
+    }
     if (Date.now() - mpvLastSave > 5000) {
       mpvLastSave = Date.now();
       saveResume();
     }
   },
-  () => {
+  ended: () => {
     if (!mpvActive() || !vod) return;
     if (resumeKey) store.set(resumeKey, 0);
-    if (vod.item && vod.durationSecs) recordHistory(vod.item, vod.durationSecs, vod.durationSecs);
+    const dur = mpvDuration() || vod.durationSecs;
+    if (vod.item && dur) recordHistory(vod.item, dur, dur);
     if (settings().autoplayNext && playQueueIdx >= 0 && playQueueIdx + 1 < playQueue.length) {
       playFromQueue(playQueue, playQueueIdx + 1);
     }
   },
-);
+  error: (msg) => {
+    if (!mpvActive() || !vod) return;
+    console.warn("[mpv] playback error, falling back:", msg);
+    lastHlsError = `native player: ${msg}`;
+    mpvFallback(currentVodTime() || vod.startAt);
+  },
+  loaded: () => {
+    syncMpvVideoArea();
+    void loadMpvTracks();
+  },
+});
 
 /** Steps to the next playback method: direct -> audio transcode -> full -> give up. */
 function vodPlaybackFailed(): void {
@@ -2449,6 +2524,10 @@ function selectAudio(i: number) {
   closeTrackMenus();
   if (vod.audioIdx === i) return;
   vod.audioIdx = i;
+  if (mpvActive()) {
+    void mpvSetAudio(i); // mpv switches tracks in place
+    return;
+  }
   // Switching audio means re-running ffmpeg with a different -map, at the
   // current position (this also moves direct play into the converter).
   startTranscode(vod.stage === "direct" ? "audio" : vod.stage, currentVodTime() || vod.offset);
@@ -2458,6 +2537,12 @@ function selectSub(i: number | null) {
   if (!vod) return;
   closeTrackMenus();
   if (vod.subIdx === i) return;
+  if (mpvActive()) {
+    vod.subIdx = i;
+    void mpvSetSub(i); // mpv renders subtitles itself, text or bitmap
+    updateTrackButtons();
+    return;
+  }
   if (i == null) {
     // Turn subtitles off: just hide the track; no need to re-run ffmpeg.
     vod.subIdx = null;
@@ -2478,7 +2563,9 @@ async function openSubMenu() {
   const menu = $("sub-menu");
   if (!menu.classList.contains("hidden")) return closeTrackMenus();
   menu.classList.remove("hidden");
-  if (vod && (vod.stage === "direct" || tracksFor !== vod.upstream)) {
+  if (vod && mpvActive()) {
+    if (tracksFor !== vod.upstream) await loadMpvTracks();
+  } else if (vod && (vod.stage === "direct" || tracksFor !== vod.upstream)) {
     menu.innerHTML = `<div class="p-opt-empty">Loading subtitles…</div>`;
     if (vod.stage === "direct") await startTranscode("audio", currentVodTime() || 0);
     else await probeTracks(vod.upstream);
@@ -2636,7 +2723,8 @@ function vttTime(s: string): number {
 function saveResume() {
   if (!resumeKey) return;
   const t = currentVodTime();
-  const dur = vod?.durationSecs || (isFinite(video.duration) ? video.duration : 0);
+  const dur =
+    vod?.durationSecs || (mpvActive() ? mpvDuration() : isFinite(video.duration) ? video.duration : 0);
   if (vod?.item && t >= 15) recordHistory(vod.item, dur, t); // powers Continue Watching
   if (!dur) {
     if (t >= 30) store.set(resumeKey, Math.floor(t));
@@ -2743,10 +2831,7 @@ $<HTMLInputElement>("t-vol").addEventListener("input", () => {
   video.volume = v;
   $("t-mute").textContent = video.volume === 0 ? "🔇" : "🔊";
 });
-$("t-full").addEventListener("click", () => {
-  if (document.fullscreenElement) document.exitFullscreen();
-  else $("player").requestFullscreen().catch(() => {});
-});
+$("t-full").addEventListener("click", playerFullscreen);
 
 // ---------- Overlay controls & keyboard ----------
 
@@ -2765,6 +2850,7 @@ document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape") {
     if (playerOpen && browseOpen) return closeBrowse(); // close the drawer, stay fullscreen
     if (document.fullscreenElement) return;
+    if (windowFs) return void toggleWindowFullscreen(); // leave fullscreen first
     if (playerOpen) closePlayer();
     else closeDetails();
     return;
@@ -2813,7 +2899,15 @@ document.addEventListener("keydown", (ev) => {
 });
 
 $("player").addEventListener("click", (ev) => {
-  if (ev.target === $("player")) closePlayer();
+  if (ev.target !== $("player")) return;
+  // With the native player the (transparent) video area *is* the overlay, so a
+  // click there means play/pause, not "click outside to close".
+  if (mpvActive()) {
+    void mpvTogglePause();
+    showControls();
+    return;
+  }
+  closePlayer();
 });
 $("details").addEventListener("click", (ev) => {
   if (ev.target === $("details")) closeDetails();

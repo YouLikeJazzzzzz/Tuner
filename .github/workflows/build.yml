@@ -54,6 +54,11 @@ jobs:
           # Apple Silicon refuses to run an unsigned binary; ad-hoc sign it.
           if [ "$RUNNER_OS" == "macOS" ]; then codesign --force --sign - src-tauri/resources/ffmpeg/ffmpeg; fi
 
+      - name: Bundle libmpv (macOS native player, beta)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: scripts/bundle-libmpv-macos.sh
+
       # Test builds don't need the updater signing key (config file avoids
       # cross-shell quoting issues with inline JSON).
       - run: npx tauri build ${{ matrix.args }} --config src-tauri/no-updater.conf.json

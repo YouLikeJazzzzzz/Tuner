@@ -23,12 +23,17 @@ uuid = { version = "1", features = ["v4"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
-tauri-plugin-libmpv = "0.3.2"
 
-# Used on macOS to preload the bundled libmpv + wrapper by absolute path so the
-# plugin's bare-name dlopen fallbacks resolve to them (no manual install).
+# Native player (macOS): libmpv is dlopen'd from the app bundle and renders
+# through its OpenGL render API into a CAOpenGLLayer inside the app window.
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSObject"] }
+objc2-app-kit = { version = "0.3", features = ["NSView", "NSWindow", "NSResponder", "NSGraphics", "objc2-quartz-core"] }
+objc2-quartz-core = { version = "0.3", features = ["CALayer", "CAOpenGLLayer", "objc2-open-gl", "objc2-core-video", "CABase"] }
+objc2-open-gl = { version = "0.3", features = ["CGLTypes", "CGLCurrent"] }
+objc2-core-video = { version = "0.3", features = ["CVBase"] }
 
 [profile.release]
 codegen-units = 1

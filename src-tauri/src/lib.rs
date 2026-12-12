@@ -1,3 +1,4 @@
+mod native_player;
 mod proxy;
 mod store;
 
@@ -6,7 +7,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 #[derive(Clone)]
 struct Account {
@@ -30,45 +31,6 @@ struct AppState {
 /// Finds an ffmpeg binary: an explicit override, then one bundled as a resource
 /// next to the app, then whatever is on PATH. Returns the path it will use (if
 /// any) plus a report of every candidate tried, for diagnostics.
-/// Preload the bundled libmpv and its wrapper from `Contents/Resources/lib`.
-///
-/// The plugin searches only next to the executable for `libmpv-wrapper.dylib`
-/// and then falls back to loading it by bare name; the wrapper in turn
-/// `dlopen`s `libmpv.dylib` by bare name. Neither bare name is on the loader's
-/// search path inside a packaged `.app`. By `dlopen`ing both from the resource
-/// dir with `RTLD_GLOBAL` here (libmpv first), the already-loaded images satisfy
-/// those later bare-name lookups. Best-effort: on any failure the app simply
-/// falls back to the ffmpeg transcode path.
-#[cfg(target_os = "macos")]
-fn preload_mpv_libs(app: &tauri::AppHandle) {
-    use tauri::Manager;
-    let Ok(dir) = app.path().resource_dir() else {
-        return;
-    };
-    let libdir = dir.join("lib");
-    // libmpv must be resident before the wrapper tries to resolve it.
-    for name in ["libmpv.dylib", "libmpv-wrapper.dylib"] {
-        let path = libdir.join(name);
-        let Ok(cpath) = std::ffi::CString::new(path.to_string_lossy().as_bytes()) else {
-            continue;
-        };
-        unsafe {
-            let handle = libc::dlopen(cpath.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL);
-            if handle.is_null() {
-                let err = libc::dlerror();
-                let msg = if err.is_null() {
-                    "unknown error".to_string()
-                } else {
-                    std::ffi::CStr::from_ptr(err).to_string_lossy().into_owned()
-                };
-                eprintln!("[mpv] preload failed for {}: {}", path.display(), msg);
-            } else {
-                eprintln!("[mpv] preloaded {}", path.display());
-            }
-        }
-    }
-}
-
 fn resolve_ffmpeg(app: &tauri::App) -> (Option<String>, String) {
     let exe = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
@@ -447,24 +409,95 @@ fn open_url(url: String) -> Result<(), String> {
     if ok { Ok(()) } else { Err("couldn't open browser".into()) }
 }
 
+// ---------- Native player (libmpv, macOS) ----------
+
+/// Where the bundled libmpv lives: `Contents/Resources/lib` in the app bundle,
+/// or `src-tauri/lib` in a dev build.
+fn mpv_lib_dirs(app: &tauri::AppHandle) -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(dir) = app.path().resource_dir() {
+        dirs.push(dir.join("lib"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(d) = exe.parent() {
+            dirs.push(d.join("../Resources/lib"));
+            dirs.push(d.join("lib"));
+        }
+    }
+    dirs.push(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lib"));
+    dirs
+}
+
+/// Starts native playback of `url`, rendered inside this window behind the
+/// webview. Playback state arrives as `native-mpv` events ({name, data}).
+#[tauri::command]
+async fn native_mpv_play(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    url: String,
+    start: f64,
+    volume: f64,
+    speed: f64,
+) -> Result<(), String> {
+    let emit_app = app.clone();
+    native_player::init(
+        mpv_lib_dirs(&app),
+        Box::new(move |name, data| {
+            let _ = emit_app.emit("native-mpv", serde_json::json!({ "name": name, "data": data }));
+        }),
+    )?;
+    #[cfg(target_os = "macos")]
+    {
+        let ns_window = window.ns_window().map_err(|e| e.to_string())? as usize;
+        app.run_on_main_thread(move || native_player::attach_view(ns_window)).map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+    native_player::play(&url, start, volume, speed)
+}
+
+#[tauri::command]
+async fn native_mpv_stop(app: tauri::AppHandle) {
+    native_player::stop();
+    let _ = app.run_on_main_thread(native_player::hide_view);
+}
+
+#[tauri::command]
+async fn native_mpv_set(name: String, value: String) -> Result<(), String> {
+    native_player::set_property(&name, &value)
+}
+
+#[tauri::command]
+async fn native_mpv_command(args: Vec<String>) -> Result<(), String> {
+    native_player::command(&args)
+}
+
+#[tauri::command]
+async fn native_mpv_tracks() -> Vec<native_player::TrackInfo> {
+    native_player::tracks()
+}
+
+/// Toggles real window fullscreen and returns the new state. Used instead of
+/// HTML element fullscreen while the native player is up: WebKit's element
+/// fullscreen moves the webview into its own window, leaving the video behind.
+#[tauri::command]
+fn toggle_window_fullscreen(window: tauri::WebviewWindow) -> Result<bool, String> {
+    let fs = window.is_fullscreen().map_err(|e| e.to_string())?;
+    window.set_fullscreen(!fs).map_err(|e| e.to_string())?;
+    Ok(!fs)
+}
+
+#[tauri::command]
+fn window_is_fullscreen(window: tauri::WebviewWindow) -> bool {
+    window.is_fullscreen().unwrap_or(false)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        // Native playback engine (mpv) for formats WKWebView can't open itself
-        // (MKV, HEVC, AC3). Driven from the frontend via the tauri-plugin-libmpv
-        // JS API; requires a transparent window and the libmpv wrapper in lib/.
-        .plugin(tauri_plugin_libmpv::init())
         .setup(|app| {
-            // Bundled native player: the tauri-plugin-libmpv wrapper (and the
-            // wrapper's own dlopen of libmpv) fall back to a bare dylib name,
-            // which won't find our copies under Contents/Resources/lib. Preload
-            // both by absolute path with RTLD_GLOBAL first so those bare-name
-            // lookups resolve to the bundled libraries — no Terminal install.
-            #[cfg(target_os = "macos")]
-            preload_mpv_libs(app.handle());
-
             let http = reqwest::Client::builder()
                 // Many IPTV servers reject unknown clients; present as a common player.
                 .user_agent("VLC/3.0.21 LibVLC/3.0.21")
@@ -491,7 +524,14 @@ pub fn run() {
             xtream,
             stream_url,
             open_external,
-            open_url
+            open_url,
+            native_mpv_play,
+            native_mpv_stop,
+            native_mpv_set,
+            native_mpv_command,
+            native_mpv_tracks,
+            toggle_window_fullscreen,
+            window_is_fullscreen
         ])
         .run(tauri::generate_context!())
         .expect("error while running app");
