@@ -95,6 +95,13 @@ jobs:
           # Collect libmpv's own (non-system) dependencies next to it, rewritten
           # to @loader_path so they resolve relative to libmpv at runtime.
           dylibbundler -of -b -x src-tauri/lib/libmpv.dylib -d src-tauri/lib -p "@loader_path/" || echo "::warning::dylibbundler had issues"
+          # Homebrew's libmpv already carries an @loader_path/ rpath and dylibbundler
+          # adds another; recent macOS refuses to load a dylib with a duplicate
+          # LC_RPATH. Strip extras so exactly one remains.
+          while [ "$(otool -l src-tauri/lib/libmpv.dylib | grep -A2 LC_RPATH | grep -c 'path @loader_path/ ')" -gt 1 ]; do
+            install_name_tool -delete_rpath "@loader_path/" src-tauri/lib/libmpv.dylib || break
+          done
+          otool -l src-tauri/lib/libmpv.dylib | grep -A2 LC_RPATH || true
           # Give libmpv a bare install name so the wrapper's dlopen("libmpv.dylib") matches it.
           install_name_tool -id "libmpv.dylib" src-tauri/lib/libmpv.dylib || true
 
