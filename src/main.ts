@@ -1732,7 +1732,7 @@ function stopMediaOnly() {
 function stopPlayback() {
   if (mpvActive()) void mpvStop();
   mpvMuted = false;
-  document.body.classList.remove("mpv-playing");
+  setMpvLayout(false);
   stopMediaOnly();
   clearInterval(epgTimer);
   clearTimeout(vodWatchdog);
@@ -2206,7 +2206,7 @@ async function startMpv(url: string, startAt: number): Promise<void> {
   if (!vod) return;
   hideError();
   showLoading();
-  document.body.classList.add("mpv-playing");
+  setMpvLayout(true);
   setNativeControls(false); // show the custom tbar (seek / play / volume)
   const vol = settings().rememberVolume ? store.get<number>("volume", 1) : video.volume;
   $<HTMLInputElement>("t-vol").value = String(vol);
@@ -2222,12 +2222,19 @@ async function startMpv(url: string, startAt: number): Promise<void> {
   $("speed-label").textContent = speedText(playbackSpeed());
 }
 
+/** Makes every webview layer transparent (html too: its background paints the
+ *  whole canvas) so mpv's picture, drawn behind the webview, shows through. */
+function setMpvLayout(on: boolean) {
+  document.documentElement.classList.toggle("mpv-playing", on);
+  document.body.classList.toggle("mpv-playing", on);
+}
+
 /** mpv couldn't start or couldn't open this file: drop the overlay and play it
  *  through the normal pipeline (transcode or the webview's own decoder). */
 function mpvFallback(startAt: number) {
   if (!vod) return;
   void mpvStop();
-  document.body.classList.remove("mpv-playing");
+  setMpvLayout(false);
   const url = vod.upstream;
   if (transcodeReady && (settings().forceTranscode || mustTranscode(vod.item.ext))) {
     void startTranscode("audio", startAt);

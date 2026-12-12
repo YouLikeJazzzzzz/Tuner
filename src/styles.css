@@ -271,6 +271,7 @@ video::-webkit-media-controls-fullscreen-button { display: none !important; }
    webview, so every webview layer from the window surface up to the player must
    be transparent for it to show through. The control chrome (title bar, seek
    strip) stays opaque and floats on top. */
+html.mpv-playing,
 body.mpv-playing,
 body.mpv-playing.has-bg { background: transparent !important; }
 body.mpv-playing #bg-layer,

@@ -495,6 +495,7 @@ mod mac {
             return ptr::null_mut();
         }
         (p.api.render_context_set_update_callback)(ctx, Some(on_render_update), ptr::null_mut());
+        eprintln!("[native-mpv] render context created");
         ctx
     }
 
@@ -648,6 +649,13 @@ mod mac {
         // Asynchronous: Core Animation polls canDraw… every display refresh.
         s.layer.setAsynchronous(true);
         s.layer.setNeedsDisplay();
+        let f = s.view.frame();
+        eprintln!(
+            "[native-mpv] video view shown {}x{} (subviews in content: {})",
+            f.size.width,
+            f.size.height,
+            content.subviews().len()
+        );
     }
 
     /// Hides the video surface (between titles / when the player closes).
