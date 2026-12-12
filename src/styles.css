@@ -258,11 +258,14 @@ video::-webkit-media-controls-fullscreen-button { display: none !important; }
 
 /* Auto-hide the overlay controls after a few idle seconds; they come back on
    any mouse movement (handled in JS by toggling .idle). */
-.player-top, .tbar, .p-edge { transition: opacity .25s ease; }
+.player-top, .tbar, .p-edge { transition: opacity .25s ease, visibility 0s; }
 .player.idle { cursor: none; }
+/* visibility as well as opacity: WebKit keeps native controls (range sliders)
+   and emoji-glyph buttons in their own compositing layers, which can ignore a
+   parent's opacity and stay on screen. visibility hides every descendant. */
 .player.idle .player-top,
 .player.idle .tbar,
-.player.idle .p-edge { opacity: 0; pointer-events: none; }
+.player.idle .p-edge { opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .25s ease, visibility 0s .25s; }
 /* A soft gradient behind the top bar so title/buttons stay legible over video. */
 .player-top { background: linear-gradient(180deg, rgba(0,0,0,.6), rgba(0,0,0,0)); }
 #video { flex: 1; width: 100%; min-height: 0; background: #000; }
