@@ -287,6 +287,7 @@ async fn hls_start(
         .unwrap_or_else(|_| std::process::Stdio::null());
 
     let mut cmd = tokio::process::Command::new(ffmpeg);
+    no_console(cmd.as_std_mut());
     cmd.kill_on_drop(true)
         .stdin(std::process::Stdio::null())
         .stderr(stderr)
@@ -345,15 +346,15 @@ async fn hls_start(
         "-hls_segment_type", "fmp4",
     ]);
     cmd.arg("-hls_fmp4_init_filename").arg("init.mp4");
-    cmd.arg("-hls_segment_filename").arg(dir.join("s%05d.m4s"));
-    cmd.arg(dir.join("index.m3u8"));
+    cmd.arg("-hls_segment_filename").arg(ffmpeg_path(&dir.join("s%05d.m4s")));
+    cmd.arg(ffmpeg_path(&dir.join("index.m3u8")));
     // Second output: extract the chosen subtitle to a growing WebVTT sidecar, in
     // the same pass (one read of the source). Text subtitles only — the frontend
     // never asks for bitmap subs, which can't become WebVTT.
     if let Some(s) = sub {
         cmd.arg("-map").arg(format!("0:s:{s}"));
         cmd.args(["-c:s", "webvtt", "-f", "webvtt"]);
-        cmd.arg(dir.join("sub.vtt"));
+        cmd.arg(ffmpeg_path(&dir.join("sub.vtt")));
     }
 
     let child = match cmd.spawn() {
@@ -370,19 +371,55 @@ async fn hls_start(
     // sees a 404 and gives up. A remote movie can take a while to start. Poll
     // tightly (100ms) so we hand off the instant the first segment is ready
     // instead of sitting on a coarse tick; the overall timeout stays ~32s.
+    let mut exited = false; // seen on one pass, acted on after one last playlist check
     for _ in 0..320 {
         if let Ok(txt) = std::fs::read_to_string(&playlist) {
             if txt.contains(".m4s") || txt.contains(".ts") {
                 return cors((StatusCode::OK, id).into_response());
             }
         }
+        // ffmpeg already quit without a segment: report it now, don't sit out
+        // the timeout. (Also stop if a newer session took the slot.)
+        match st.hls.lock().unwrap().as_mut() {
+            Some(s) if s.id == id => {
+                if exited {
+                    break;
+                }
+                exited = matches!(s.child.try_wait(), Ok(Some(_)));
+            }
+            _ => return fail(StatusCode::CONFLICT, "superseded"),
+        }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 
-    // Timed out: ffmpeg never produced a segment. Report its error and clean up.
+    // ffmpeg quit or timed out without a segment. Report its error and clean up.
     let log = std::fs::read_to_string(std::env::temp_dir().join("tuner-ffmpeg.log")).unwrap_or_default();
-    *st.hls.lock().unwrap() = None;
+    {
+        let mut slot = st.hls.lock().unwrap();
+        if slot.as_ref().is_some_and(|s| s.id == id) {
+            *slot = None;
+        }
+    }
     fail(StatusCode::GATEWAY_TIMEOUT, format!("transcode produced nothing. {log}"))
+}
+
+/// An output path the way ffmpeg needs it. Its HLS muxer finds the playlist's
+/// folder by looking for '/', so with `C:\...\index.m3u8` it put init.mp4 in the
+/// app's working directory instead, and no converted video could start on Windows.
+fn ffmpeg_path(p: &std::path::Path) -> String {
+    let s = p.to_string_lossy();
+    if cfg!(windows) { s.replace('\\', "/") } else { s.into_owned() }
+}
+
+/// Keeps a console program from opening a black terminal window on Windows.
+pub fn no_console(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
 }
 
 /// Reads the source's video/audio codecs from ffmpeg's stream list (a short
@@ -392,6 +429,7 @@ async fn hls_start(
 async fn probe_codecs<S: AsRef<std::ffi::OsStr>>(ffmpeg: S, input: &str) -> (bool, bool) {
     use tokio::io::AsyncReadExt;
     let mut cmd = tokio::process::Command::new(ffmpeg);
+    no_console(cmd.as_std_mut());
     cmd.kill_on_drop(true)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -707,6 +745,10 @@ Output #0, hls, to 'index.m3u8':
         let seg = client.get(format!("{base}/hls/{id}/{seg_name}")).send().await.unwrap();
         assert_eq!(seg.status(), StatusCode::OK);
         assert!(seg.bytes().await.unwrap().len() > 1000, "segment too small");
+
+        // So must the fMP4 header: without it no segment can be decoded.
+        let init = client.get(format!("{base}/hls/{id}/init.mp4")).send().await.unwrap();
+        assert_eq!(init.status(), StatusCode::OK, "init.mp4 not in the session dir");
 
         // Path traversal is rejected.
         let bad = client.get(format!("{base}/hls/{id}/..%2f..%2fetc")).send().await.unwrap();

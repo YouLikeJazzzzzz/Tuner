@@ -1738,6 +1738,7 @@ function stopPlayback() {
   clearTimeout(vodWatchdog);
   vodWatchdog = 0;
   escalating = false;
+  transcodeRun++;
   // Tell the backend to kill any ffmpeg HLS session so it stops transcoding.
   if (proxyBase) fetch(`${proxyBase}/hlsstop`).catch(() => {});
   resumeKey = "";
@@ -2138,6 +2139,7 @@ let subTracks: Track[] = [];
 let tracksFor = ""; // the upstream the current track lists were probed for
 let vodWatchdog = 0;
 let escalating = false;
+let transcodeRun = 0; // bumped per conversion and on stop, so stale ones bow out
 let lastHlsError = "";
 
 /** The webview often stalls on an unsupported movie without firing an `error`
@@ -2335,6 +2337,7 @@ function vodPlaybackFailed(): void {
     return;
   }
   clearTimeout(vodWatchdog);
+  stopMediaOnly(); // stop the player retrying behind the error
   showError("This video couldn't be played in the app.");
   // Surface a full diagnostic (ffmpeg found? paths? log? player error?).
   invoke<string>("diagnostics")
@@ -2352,6 +2355,7 @@ function vodPlaybackFailed(): void {
  *  MP4), starting at `atSeconds`. */
 async function startTranscode(mode: "audio" | "full", atSeconds: number): Promise<void> {
   if (!vod) return;
+  const run = ++transcodeRun;
   const upstream = vod.upstream;
   vod.stage = mode;
   vod.offset = Math.max(0, Math.floor(atSeconds));
@@ -2378,9 +2382,13 @@ async function startTranscode(mode: "audio" | "full", atSeconds: number): Promis
     sessionId = (await res.text()).trim();
     playlist = `${proxyBase}/hls/${sessionId}/index.m3u8`;
   } catch {
+    if (run !== transcodeRun) return; // superseded while awaiting
+    // No new source will load, so clear this here; otherwise the call below is
+    // ignored and "Preparing stream…" stays up forever.
+    escalating = false;
     return vodPlaybackFailed();
   }
-  if (!vod || vod.stage !== mode) return; // superseded while awaiting
+  if (run !== transcodeRun) return; // superseded while awaiting
 
   // Subtitles: poll the growing WebVTT sidecar; otherwise clear any track.
   if (vod.subIdx != null) startSubPolling(sessionId);

@@ -48,7 +48,9 @@ fn resolve_ffmpeg(app: &tauri::App) -> (Option<String>, String) {
     let mut found = None;
     for c in &candidates {
         let exists = c.is_absolute() && c.exists();
-        let runs = std::process::Command::new(c)
+        let mut cmd = std::process::Command::new(c);
+        proxy::no_console(&mut cmd);
+        let runs = cmd
             .arg("-version")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
