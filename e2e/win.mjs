@@ -13,7 +13,7 @@ const x264 = ["-c:v","libx264","-preset","ultrafast","-g","48","-pix_fmt","yuv42
 mk("1.mp4", [...V, ...x264, "-c:a","aac","-movflags","+faststart"]);
 mk("2.mkv", [...V, "-i", srt, "-map","0:v","-map","1:a","-map","2:s", ...x264, "-c:a","ac3","-c:s","srt","-metadata:s:s:0","language=eng"]);
 mk("3.mkv", [...V, "-i", srt, "-map","0:v","-map","1:a","-map","2:s", "-c:v","libx265","-preset","ultrafast","-x265-params","log-level=error","-c:a","eac3","-c:s","srt","-metadata:s:s:0","language=eng"]);
-const movies = [["1","mp4","A mp4 h264"],["2","mkv","B mkv h264 ac3 subs"],["3","mkv","C mkv hevc eac3 subs"],["4","mkv","D dead link"]];
+const movies = [["1","mp4","A mp4 h264"],["2","mkv","B mkv h264 ac3 subs"],["3","mkv","C mkv hevc eac3 subs"],["4","mkv","D dead link"],["5","mkv","E slow mkv subs"]];
 http.createServer((q, r) => {
   const u = new URL(q.url, "http://x"); const js = (o) => { r.setHeader("content-type","application/json"); r.end(JSON.stringify(o)); };
   if (u.pathname === "/player_api.php") {
@@ -23,13 +23,15 @@ http.createServer((q, r) => {
     if (a === "get_vod_info") { const m = movies.find((x) => x[0] === u.searchParams.get("vod_id")); return js({ info: { name: m[2], duration_secs: 90 }, movie_data: { container_extension: m[1] } }); }
     return js([]);
   }
-  const f = path.join(M, path.basename(u.pathname));
+  const slow = path.basename(u.pathname) === "5.mkv"; const f = path.join(M, slow ? "2.mkv" : path.basename(u.pathname));
   if (!u.pathname.startsWith("/movie/") || !fs.existsSync(f)) { r.statusCode = 404; return r.end("nope"); }
   const size = fs.statSync(f).size; const m = /bytes=(\d+)-(\d*)/.exec(q.headers.range ?? "");
   const s = m ? +m[1] : 0, e = m && m[2] ? +m[2] : size - 1;
   if (s >= size) { r.statusCode = 416; return r.end(); }
   r.writeHead(m ? 206 : 200, { "accept-ranges": "bytes", "content-length": e - s + 1, "content-type": f.endsWith("mp4") ? "video/mp4" : "video/x-matroska", ...(m ? { "content-range": `bytes ${s}-${e}/${size}` } : {}) });
-  fs.createReadStream(f, { start: s, end: e }).pipe(r).on("error", () => {});
+  const st = fs.createReadStream(f, { start: s, end: e, highWaterMark: 16384 });
+  if (!slow) return st.pipe(r).on("error", () => {});
+  (async () => { const bps = (size / 90) * 3; for await (const c of st) { if (r.destroyed) break; r.write(c); await sleep((c.length / bps) * 1000); } r.end(); })().catch(() => {});
 }).listen(18080, "127.0.0.1");
 
 const cwd = path.resolve("workdir"); fs.mkdirSync(cwd, { recursive: true });
@@ -66,8 +68,9 @@ async function run(name, id, { force = false, subs = false, secs = 50 } = {}) {
     if (end.err && el > 5) break;
   }
   const ok = !end.load && !end.err && end.t > 5 && end.w > 0 && (!subs || !!end.cue);
+  const menu = await page.evaluate(() => document.getElementById("sub-menu").innerText.replace(/\s+/g, " "));
   const stuck = end.load && !end.err;
-  note(`${label} | ${name}: ${ok ? "PLAYS" : stuck ? "STUCK ON PREPARING" : end.err ? "ERROR SHOWN" : "NOT PLAYING"} w=${end.w} cue="${end.cue}" console(conhost/hwnd)=${con} [${log.filter((_, i) => i % 4 === 0 || i === log.length - 1).join(" ")}] ${end.err.replace(/\s+/g, " ")}`);
+  note(`${label} | ${name}: ${ok ? "PLAYS" : stuck ? "STUCK ON PREPARING" : end.err ? "ERROR SHOWN" : "NOT PLAYING"} w=${end.w} cue="${end.cue}" picked=${picked} menu="${menu}" console(conhost/hwnd)=${con} [${log.filter((_, i) => i % 4 === 0 || i === log.length - 1).join(" ")}] ${end.err.replace(/\s+/g, " ")}`);
   await page.evaluate(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); }); await sleep(1500);
   await page.evaluate(() => document.getElementById("details").classList.add("hidden"));
 }
@@ -75,6 +78,7 @@ try {
   await run("mp4 direct", "1");
   await run("mkv ac3 direct", "2");
   await run("mkv subtitles click", "2", { subs: true, secs: 60 });
+  await run("slow mkv subtitles click", "5", { subs: true, secs: 60 });
   await run("mp4 always-convert", "1", { force: true });
   await run("mkv hevc eac3", "3", { secs: 80 });
   await run("dead link", "4", { secs: 60 });
