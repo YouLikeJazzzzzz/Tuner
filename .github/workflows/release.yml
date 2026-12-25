@@ -28,12 +28,12 @@ jobs:
       max-parallel: 1
       matrix:
         include:
-          - platform: macos-latest
-            args: --target aarch64-apple-darwin
-            targets: aarch64-apple-darwin
           - platform: windows-latest
             args: ""
             targets: ""
+          - platform: macos-latest
+            args: --target aarch64-apple-darwin
+            targets: aarch64-apple-darwin
 
     runs-on: ${{ matrix.platform }}
     steps:
