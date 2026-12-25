@@ -2593,8 +2593,11 @@ async function openSubMenu() {
     if (tracksFor !== vod.upstream) await loadMpvTracks();
   } else if (vod && (vod.stage === "direct" || tracksFor !== vod.upstream)) {
     menu.innerHTML = `<div class="p-opt-empty">Loading subtitles…</div>`;
-    if (vod.stage === "direct") await startTranscode("audio", currentVodTime() || 0);
-    else await probeTracks(vod.upstream);
+    if (vod.stage === "direct") {
+      await startTranscode("audio", currentVodTime() || 0);
+      // Windows: wait for the track list, or the menu says "No subtitles".
+      if (!IS_WEBKIT && vod) await probeTracks(vod.upstream);
+    } else await probeTracks(vod.upstream);
   }
   renderSubMenu();
 }
