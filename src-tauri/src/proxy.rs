@@ -354,6 +354,11 @@ async fn hls_start(
     if let Some(s) = sub {
         cmd.arg("-map").arg(format!("0:s:{s}"));
         cmd.args(["-c:s", "webvtt", "-f", "webvtt"]);
+        if cfg!(windows) {
+            // Write each cue out as it's read; otherwise ffmpeg holds back the
+            // first 32 KB and subtitles show up many minutes late.
+            cmd.args(["-flush_packets", "1"]);
+        }
         cmd.arg(ffmpeg_path(&dir.join("sub.vtt")));
     }
 
