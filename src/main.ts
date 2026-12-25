@@ -2404,7 +2404,9 @@ async function startTranscode(mode: "audio" | "full", atSeconds: number): Promis
   // routing WebKit to the native element is what makes the copied HEVC actually
   // play instead of escalating to a full re-encode.
   if (!IS_WEBKIT && Hls.isSupported()) {
-    hls = new Hls({ manifestLoadingMaxRetry: 8, levelLoadingMaxRetry: 8, fragLoadingMaxRetry: 8 });
+    // startPosition: the growing playlist looks like a live stream to hls.js, so
+    // without it a fast conversion starts at the newest part, not the beginning.
+    hls = new Hls({ startPosition: 0, manifestLoadingMaxRetry: 8, levelLoadingMaxRetry: 8, fragLoadingMaxRetry: 8 });
     hls.on(Hls.Events.ERROR, (_e, data) => {
       if (data.fatal) {
         lastHlsError = `${data.type}/${data.details}`;
