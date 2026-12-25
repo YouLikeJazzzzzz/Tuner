@@ -1,0 +1,70 @@
+name: Windows playback test
+on:
+  push:
+    branches: [test/windows-playback]
+permissions:
+  contents: read
+  checks: write
+jobs:
+  play:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { label: "1.3.5", ro: "" }
+          - { label: "1.3.5-readonly", ro: "1" }
+          - { label: "fixed", ro: "" }
+          - { label: "fixed-readonly", ro: "1" }
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - shell: bash
+        run: |
+          npm i ffmpeg-static@5.2.0 playwright-core --no-save
+          node -e "const fs=require('fs');fs.copyFileSync(require('ffmpeg-static'),'src-tauri/resources/ffmpeg/ffmpeg.exe')"
+      - if: startsWith(matrix.label, '1.3.5')
+        shell: pwsh
+        run: |
+          gh release download v1.3.5 -p '*x64-setup.exe'
+          Start-Process -Wait -FilePath (Get-Item *x64-setup.exe).FullName -ArgumentList '/S'
+          $exe = "$env:LOCALAPPDATA\Tuner\tuner.exe"
+          Get-ChildItem "$env:LOCALAPPDATA\Tuner"
+          "EXE=$exe" >> $env:GITHUB_ENV
+      - if: startsWith(matrix.label, 'fixed')
+        uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - if: startsWith(matrix.label, 'fixed')
+        shell: bash
+        run: |
+          npx tauri build --no-bundle --config src-tauri/no-updater.conf.json
+          echo "EXE=$(cygpath -w "$PWD/src-tauri/target/release/tuner.exe")" >> $GITHUB_ENV
+      - shell: bash
+        env: { RO: "${{ matrix.ro }}" }
+        run: node e2e/win.mjs "$EXE" "${{ matrix.label }}" "$(cygpath -w "$PWD/src-tauri/resources/ffmpeg/ffmpeg.exe")" 2>&1 | tee out.txt || true
+      - if: always()
+        shell: bash
+        run: |
+          [ -s result.txt ] || tail -c 3000 out.txt > result.txt
+          node -e "const fs=require('fs');fs.writeFileSync('b.json',JSON.stringify({name:'result '+process.argv[1],head_sha:process.argv[2],status:'completed',conclusion:'neutral',output:{title:'playback',summary:fs.readFileSync('result.txt','utf8').slice(0,60000)}}))" "${{ matrix.label }}" "$GITHUB_SHA"
+          gh api repos/$GITHUB_REPOSITORY/check-runs --input b.json > /dev/null
+  rust:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci && npm run build
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - shell: bash
+        run: |
+          npm i ffmpeg-static@5.2.0 --no-save
+          mkdir -p /tmp/ffb && cp "$(node -p "require('ffmpeg-static')" | xargs -0 cygpath -u | tr -d '\n')" /tmp/ffb/ffmpeg.exe
+          export PATH="/tmp/ffb:$PATH"; ffmpeg -version | head -1
+          cd src-tauri && cargo test
