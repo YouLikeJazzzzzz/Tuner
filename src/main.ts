@@ -2337,7 +2337,7 @@ function vodPlaybackFailed(): void {
     return;
   }
   clearTimeout(vodWatchdog);
-  stopMediaOnly(); // stop the player retrying behind the error
+  if (!IS_WEBKIT) stopMediaOnly(); // stop hls.js retrying behind the error
   showError("This video couldn't be played in the app.");
   // Surface a full diagnostic (ffmpeg found? paths? log? player error?).
   invoke<string>("diagnostics")
@@ -2382,13 +2382,15 @@ async function startTranscode(mode: "audio" | "full", atSeconds: number): Promis
     sessionId = (await res.text()).trim();
     playlist = `${proxyBase}/hls/${sessionId}/index.m3u8`;
   } catch {
-    if (run !== transcodeRun) return; // superseded while awaiting
-    // No new source will load, so clear this here; otherwise the call below is
-    // ignored and "Preparing stream…" stays up forever.
-    escalating = false;
+    if (!IS_WEBKIT) {
+      if (run !== transcodeRun) return; // superseded while awaiting
+      // No new source will load, so clear this here; otherwise the call below
+      // is ignored and "Preparing stream…" stays up forever.
+      escalating = false;
+    }
     return vodPlaybackFailed();
   }
-  if (run !== transcodeRun) return; // superseded while awaiting
+  if (!vod || (IS_WEBKIT ? vod.stage !== mode : run !== transcodeRun)) return; // superseded while awaiting
 
   // Subtitles: poll the growing WebVTT sidecar; otherwise clear any track.
   if (vod.subIdx != null) startSubPolling(sessionId);
