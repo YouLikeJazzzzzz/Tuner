@@ -371,6 +371,7 @@ async fn hls_start(
     // sees a 404 and gives up. A remote movie can take a while to start. Poll
     // tightly (100ms) so we hand off the instant the first segment is ready
     // instead of sitting on a coarse tick; the overall timeout stays ~32s.
+    #[cfg(windows)]
     let mut exited = false; // seen on one pass, acted on after one last playlist check
     for _ in 0..320 {
         if let Ok(txt) = std::fs::read_to_string(&playlist) {
@@ -378,8 +379,9 @@ async fn hls_start(
                 return cors((StatusCode::OK, id).into_response());
             }
         }
-        // ffmpeg already quit without a segment: report it now, don't sit out
-        // the timeout. (Also stop if a newer session took the slot.)
+        // Windows: if ffmpeg already quit without a segment, report it now rather
+        // than sit out the timeout. (Also stop if a newer session took the slot.)
+        #[cfg(windows)]
         match st.hls.lock().unwrap().as_mut() {
             Some(s) if s.id == id => {
                 if exited {
@@ -392,14 +394,9 @@ async fn hls_start(
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 
-    // ffmpeg quit or timed out without a segment. Report its error and clean up.
+    // ffmpeg never produced a segment. Report its error and clean up.
     let log = std::fs::read_to_string(std::env::temp_dir().join("tuner-ffmpeg.log")).unwrap_or_default();
-    {
-        let mut slot = st.hls.lock().unwrap();
-        if slot.as_ref().is_some_and(|s| s.id == id) {
-            *slot = None;
-        }
-    }
+    *st.hls.lock().unwrap() = None;
     fail(StatusCode::GATEWAY_TIMEOUT, format!("transcode produced nothing. {log}"))
 }
 
