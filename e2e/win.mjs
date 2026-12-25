@@ -35,8 +35,12 @@ http.createServer((q, r) => {
 const cwd = path.resolve("workdir"); fs.mkdirSync(cwd, { recursive: true });
 if (process.env.RO) execSync(`icacls "${cwd}" /deny "Everyone:(WD,AD)"`);
 const app = spawn(exe, [], { cwd, env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9222 --autoplay-policy=no-user-gesture-required" }, stdio: "ignore" });
-let b; for (let i = 0; i < 40 && !b; i++) { await sleep(1000); b = await chromium.connectOverCDP("http://127.0.0.1:9222").catch(() => null); }
-if (!b) throw new Error("no CDP");
+let exitInfo = "running"; app.on("exit", (c, s) => { exitInfo = `exited ${c} ${s}`; }); app.on("error", (e) => { exitInfo = `spawn ${e.message}`; });
+let b, last = ""; for (let i = 0; i < 30 && !b; i++) { await sleep(1000); b = await chromium.connectOverCDP("http://127.0.0.1:9222", { timeout: 8000 }).catch((e) => { last = e.message; return null; }); }
+if (!b) {
+  let ps = ""; try { ps = execFileSync("powershell", ["-NoProfile", "-Command", "Get-CimInstance Win32_Process | ? { $_.Name -match 'tuner|webview2|ffmpeg' } | % { $_.Name + ' :: ' + $_.CommandLine }; Get-NetTCPConnection -State Listen | ? LocalPort -eq 9222 | Out-String; Get-ItemProperty 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' | select pv | Out-String; Get-WinEvent -LogName Application -MaxEvents 8 | % { $_.Message.Substring(0,[Math]::Min(300,$_.Message.Length)) }"]).toString(); } catch (e) { ps = e.message; }
+  console.log(`no CDP: ${exitInfo}\n${last.slice(0, 600)}\n${ps.slice(0, 2300)}`); process.exit(1);
+}
 let page; for (let i = 0; i < 20 && !page; i++) { page = b.contexts()[0]?.pages()[0]; await sleep(500); }
 await page.waitForSelector("#login:not(.hidden)", { timeout: 30000 });
 await sleep(2000);

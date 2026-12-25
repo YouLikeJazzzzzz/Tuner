@@ -44,6 +44,11 @@ jobs:
         run: |
           npx tauri build --no-bundle --config src-tauri/no-updater.conf.json
           echo "EXE=$(cygpath -w "$PWD/src-tauri/target/release/tuner.exe")" >> $GITHUB_ENV
+      - shell: pwsh
+        run: |
+          $k='HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item -Path $k -Force | Out-Null
+          New-ItemProperty -Path $k -Name 'tuner.exe' -Value '--remote-debugging-port=9222 --autoplay-policy=no-user-gesture-required' -Force | Out-Null
       - shell: bash
         env: { RO: "${{ matrix.ro }}" }
         run: node e2e/win.mjs "$EXE" "${{ matrix.label }}" "$(cygpath -w "$PWD/src-tauri/resources/ffmpeg/ffmpeg.exe")" 2>&1 | tee out.txt || true
