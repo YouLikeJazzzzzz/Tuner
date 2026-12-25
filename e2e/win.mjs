@@ -70,7 +70,7 @@ async function run(name, id, { force = false, subs = false, secs = 50 } = {}) {
   const ok = !end.load && !end.err && end.t > 5 && end.w > 0 && (!subs || !!end.cue);
   const menu = await page.evaluate(() => document.getElementById("sub-menu").innerText.replace(/\s+/g, " "));
   const stuck = end.load && !end.err;
-  note(`${label} | ${name}: ${ok ? "PLAYS" : stuck ? "STUCK ON PREPARING" : end.err ? "ERROR SHOWN" : "NOT PLAYING"} w=${end.w} cue="${end.cue}" picked=${picked} menu="${menu}" console(conhost/hwnd)=${con} [${log.filter((_, i) => i % 4 === 0 || i === log.length - 1).join(" ")}] ${end.err.replace(/\s+/g, " ")}`);
+  note(`${label} | ${name}: ${ok ? "PLAYS" : stuck ? "STUCK ON PREPARING" : end.err ? "ERROR SHOWN" : "NOT PLAYING"} w=${end.w} cue="${end.cue}" picked=${picked} menu="${menu}" console(conhost/hwnd)=${con} [${log.filter((_, i) => i < 4 || i % 4 === 0 || i === log.length - 1).join(" ")}] ${end.err.replace(/\s+/g, " ")}`);
   await page.evaluate(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); }); await sleep(1500);
   await page.evaluate(() => document.getElementById("details").classList.add("hidden"));
 }
