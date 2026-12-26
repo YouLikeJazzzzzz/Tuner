@@ -29,6 +29,9 @@ pub struct TrackInfo {
     pub codec: String,
     pub title: String,
     pub selected: bool,
+    /// Video tracks: the original picture size (0 otherwise).
+    pub w: i64,
+    pub h: i64,
 }
 
 pub type Emitter = Box<dyn Fn(&str, Value) + Send + Sync + 'static>;
@@ -418,6 +421,8 @@ mod mac {
                     codec: g("codec"),
                     title: g("title"),
                     selected: g("selected") == "yes",
+                    w: get_i64(&format!("track-list/{i}/demux-w")).unwrap_or(0),
+                    h: get_i64(&format!("track-list/{i}/demux-h")).unwrap_or(0),
                 })
             })
             .collect()

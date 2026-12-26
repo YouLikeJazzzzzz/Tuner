@@ -24,6 +24,8 @@ import {
   mpvTracks,
   mpvSetVideoArea,
   mpvBuffering,
+  mpvSetAspect,
+  mpvSetResolution,
 } from "./mpv";
 
 // ---------- Types ----------
@@ -1740,7 +1742,7 @@ function stopPlayback() {
   escalating = false;
   transcodeRun++;
   // Tell the backend to kill any ffmpeg HLS session so it stops transcoding.
-  if (proxyBase) fetch(`${proxyBase}/hlsstop`).catch(() => {});
+  if (proxyBase) converterStopped = fetch(`${proxyBase}/hlsstop`).catch(() => {});
   resumeKey = "";
   currentUpstream = "";
   vod = null;
@@ -1793,6 +1795,7 @@ video.addEventListener("volumechange", () => {
 function closePlayer() {
   saveResume();
   stopPlayback();
+  quality = null; // the resolution choice lasts for one viewing, not forever
   if (windowFs) void toggleWindowFullscreen();
   closeBrowse();
   stopControlsIdle();
@@ -1831,9 +1834,7 @@ function controlsPinned(): boolean {
   return (
     (mpvActive() ? mpvPaused() : video.paused) ||
     browseOpen ||
-    !$("audio-menu").classList.contains("hidden") ||
-    !$("sub-menu").classList.contains("hidden") ||
-    !$("speed-menu").classList.contains("hidden")
+    MENUS.some((id) => !$(id).classList.contains("hidden"))
   );
 }
 
@@ -2039,6 +2040,14 @@ $("btn-speed").addEventListener("click", (e) => {
   e.stopPropagation();
   openSpeedMenu();
 });
+$("btn-quality").addEventListener("click", (e) => {
+  e.stopPropagation();
+  openQualityMenu();
+});
+$("btn-aspect").addEventListener("click", (e) => {
+  e.stopPropagation();
+  openAspectMenu();
+});
 // Click elsewhere closes the track menus.
 document.addEventListener("click", (e) => {
   if (!(e.target as HTMLElement)?.closest(".p-menu")) closeTrackMenus();
@@ -2082,11 +2091,13 @@ async function playLive(item: Item) {
         fellBack = true;
         hls?.destroy();
         hls = null;
+        updateTrackButtons();
         startTs();
       } else {
         showError(`Couldn't play this channel (${data.details}).`);
       }
     });
+    hls.on(Hls.Events.MANIFEST_PARSED, updateTrackButtons); // resolutions are known now
     hls.loadSource(proxied(hlsUrl));
     hls.attachMedia(video);
     video.play().catch(() => {});
@@ -2129,6 +2140,7 @@ interface Vod {
   offset: number;
   audioIdx: number | null; // chosen audio track (0:a:N), null = ffmpeg default
   subIdx: number | null; // chosen subtitle track (0:s:N), null = off
+  needsFull?: boolean; // copying the video failed, so it has to be re-encoded
 }
 let vod: Vod | null = null;
 
@@ -2140,6 +2152,7 @@ let tracksFor = ""; // the upstream the current track lists were probed for
 let vodWatchdog = 0;
 let escalating = false;
 let transcodeRun = 0; // bumped per conversion and on stop, so stale ones bow out
+let converterStopped: Promise<unknown> = Promise.resolve(); // the last stop request
 let lastHlsError = "";
 
 /** The webview often stalls on an unsupported movie without firing an `error`
@@ -2180,6 +2193,7 @@ function playVod(item: Item, title: string, startAt: number, durationSecs = 0) {
     playQueueIdx = -1;
   }
   if (item.kind === "movie") browseCtx = null;
+  if (item.kind !== "series") quality = null; // episodes keep it, so autoplay-next does too
   openPlayer(title);
   stopPlayback();
   resumeKey = posKey(item.kind, item.id, item.source);
@@ -2196,7 +2210,7 @@ function playVod(item: Item, title: string, startAt: number, durationSecs = 0) {
     }
     // Skip straight to transcoding when the webview can't play this container,
     // instead of waiting for a direct attempt that will only stall.
-    if (transcodeReady && (settings().forceTranscode || mustTranscode(item.ext))) {
+    if (transcodeReady && (quality != null || settings().forceTranscode || mustTranscode(item.ext))) {
       void startTranscode("audio", startAt);
       return;
     }
@@ -2230,6 +2244,8 @@ async function startMpv(url: string, startAt: number): Promise<void> {
   if (!vod || vod.upstream !== url) return; // superseded while awaiting
   if (!ok) return mpvFallback(startAt);
   syncMpvVideoArea();
+  applyAspect();
+  void mpvSetResolution(quality);
   $("speed-label").textContent = speedText(playbackSpeed());
 }
 
@@ -2247,7 +2263,7 @@ function mpvFallback(startAt: number) {
   void mpvStop();
   setMpvLayout(false);
   const url = vod.upstream;
-  if (transcodeReady && (settings().forceTranscode || mustTranscode(vod.item.ext))) {
+  if (transcodeReady && (quality != null || settings().forceTranscode || mustTranscode(vod.item.ext))) {
     void startTranscode("audio", startAt);
   } else {
     setNativeControls(true);
@@ -2275,6 +2291,8 @@ async function loadMpvTracks() {
   if (!mpvActive() || !vod) return;
   audioTracks = list.filter((t) => t.kind === "audio").map((t) => ({ i: t.id, lang: t.lang, codec: t.codec }));
   subTracks = list.filter((t) => t.kind === "sub").map((t) => ({ i: t.id, lang: t.lang, codec: t.codec, text: true }));
+  const v = list.find((t) => t.kind === "video" && t.selected);
+  if (v) setSourceSize(vod.upstream, v.w, v.h);
   const a = list.find((t) => t.kind === "audio" && t.selected);
   const sub = list.find((t) => t.kind === "sub" && t.selected);
   vod.audioIdx = a ? a.id : null;
@@ -2332,7 +2350,16 @@ function vodPlaybackFailed(): void {
     void startTranscode("audio", resumeAt);
     return;
   }
+  if (vod.stage === "full" && quality != null) {
+    // The chosen resolution couldn't be made; go back to the original picture.
+    quality = null;
+    updateTrackButtons();
+    toast("Couldn't change the resolution. Playing the original.");
+    void startTranscode(vod.needsFull ? "full" : "audio", resumeAt);
+    return;
+  }
   if (vod.stage === "audio" && transcodeReady) {
+    vod.needsFull = true;
     void startTranscode("full", vod.offset || resumeAt);
     return;
   }
@@ -2355,6 +2382,7 @@ function vodPlaybackFailed(): void {
  *  MP4), starting at `atSeconds`. */
 async function startTranscode(mode: "audio" | "full", atSeconds: number): Promise<void> {
   if (!vod) return;
+  if (quality != null) mode = "full"; // resizing the picture means re-encoding it
   const run = ++transcodeRun;
   const upstream = vod.upstream;
   vod.stage = mode;
@@ -2368,12 +2396,16 @@ async function startTranscode(mode: "audio" | "full", atSeconds: number): Promis
 
   // Ask the backend to start the ffmpeg HLS session. It only returns once the
   // playlist and first segment exist, so the player won't 404 and give up.
+  // A stop still on its way (from the previous title) would end the new session.
+  await converterStopped;
+  if (!vod || run !== transcodeRun) return;
   let playlist: string;
   let sessionId: string;
   try {
     let q = `u=${encodeURIComponent(upstream)}&mode=${mode}&start=${vod.offset}`;
     if (vod.audioIdx != null) q += `&audio=${vod.audioIdx}`;
     if (vod.subIdx != null) q += `&sub=${vod.subIdx}`;
+    if (quality != null) q += `&height=${quality}`;
     const res = await fetch(`${proxyBase}/hlsstart?${q}`);
     if (!res.ok) {
       lastHlsError = (await res.text().catch(() => "")).slice(0, 400);
@@ -2382,15 +2414,15 @@ async function startTranscode(mode: "audio" | "full", atSeconds: number): Promis
     sessionId = (await res.text()).trim();
     playlist = `${proxyBase}/hls/${sessionId}/index.m3u8`;
   } catch {
-    if (!IS_WEBKIT) {
-      if (run !== transcodeRun) return; // superseded while awaiting
+    if (run !== transcodeRun) return; // superseded while awaiting
+    if (!IS_WEBKIT || quality != null) {
       // No new source will load, so clear this here; otherwise the call below
       // is ignored and "Preparing stream…" stays up forever.
       escalating = false;
     }
     return vodPlaybackFailed();
   }
-  if (!vod || (IS_WEBKIT ? vod.stage !== mode : run !== transcodeRun)) return; // superseded while awaiting
+  if (!vod || run !== transcodeRun) return; // superseded while awaiting
 
   // Subtitles: poll the growing WebVTT sidecar; otherwise clear any track.
   if (vod.subIdx != null) startSubPolling(sessionId);
@@ -2474,6 +2506,7 @@ async function probeTracks(forUpstream: string) {
     audioTracks = Array.isArray(j.audio) ? j.audio : [];
     subTracks = (Array.isArray(j.subs) ? j.subs : []).filter((s: Track) => s.text);
     tracksFor = forUpstream;
+    if (j.video) setSourceSize(forUpstream, Number(j.video.w), Number(j.video.h));
   } catch {
     audioTracks = [];
     subTracks = [];
@@ -2506,12 +2539,22 @@ function updateTrackButtons() {
   $("btn-speed").classList.toggle("hidden", !isVod);
   $("btn-speed").classList.toggle("on", isVod && playbackSpeed() !== 1);
   $("speed-label").textContent = speedText(playbackSpeed());
+  $("btn-quality").classList.toggle("hidden", !(isVod || liveLevels().length > 1));
+  $("btn-quality").classList.toggle("on", isVod ? quality != null : !!hls && !hls.autoLevelEnabled);
+  $("quality-label").textContent = isVod && quality != null ? resName(quality) : "Quality";
 }
 
+const MENUS = ["audio-menu", "sub-menu", "speed-menu", "quality-menu", "aspect-menu"];
 function closeTrackMenus() {
-  $("audio-menu").classList.add("hidden");
-  $("sub-menu").classList.add("hidden");
-  $("speed-menu").classList.add("hidden");
+  for (const id of MENUS) $(id).classList.add("hidden");
+}
+/** Opens one player menu (closing the others), or closes it if it was open.
+ *  Returns whether it's open now. */
+function toggleMenu(id: string): boolean {
+  const open = $(id).classList.contains("hidden");
+  closeTrackMenus();
+  $(id).classList.toggle("hidden", !open);
+  return open;
 }
 
 function renderAudioMenu() {
@@ -2587,10 +2630,8 @@ function selectSub(i: number | null) {
 /** Opens the Subtitles menu. In direct play we first switch to the converter so
  *  the tracks can be read and rendered. */
 async function openSubMenu() {
-  $("audio-menu").classList.add("hidden");
   const menu = $("sub-menu");
-  if (!menu.classList.contains("hidden")) return closeTrackMenus();
-  menu.classList.remove("hidden");
+  if (!toggleMenu("sub-menu")) return;
   if (vod && mpvActive()) {
     if (tracksFor !== vod.upstream) await loadMpvTracks();
   } else if (vod && (vod.stage === "direct" || tracksFor !== vod.upstream)) {
@@ -2605,11 +2646,7 @@ async function openSubMenu() {
 }
 
 function openAudioMenu() {
-  $("sub-menu").classList.add("hidden");
-  const menu = $("audio-menu");
-  if (!menu.classList.contains("hidden")) return closeTrackMenus();
-  menu.classList.remove("hidden");
-  renderAudioMenu();
+  if (toggleMenu("audio-menu")) renderAudioMenu();
 }
 
 // ---------- Playback speed (movies & episodes) ----------
@@ -2641,12 +2678,7 @@ function selectSpeed(r: number) {
   closeTrackMenus();
 }
 function openSpeedMenu() {
-  $("audio-menu").classList.add("hidden");
-  $("sub-menu").classList.add("hidden");
-  const menu = $("speed-menu");
-  if (!menu.classList.contains("hidden")) return closeTrackMenus();
-  renderSpeedMenu();
-  menu.classList.remove("hidden");
+  if (toggleMenu("speed-menu")) renderSpeedMenu();
 }
 function stepSpeed(dir: 1 | -1) {
   const i = SPEEDS.indexOf(playbackSpeed());
@@ -2662,6 +2694,146 @@ video.addEventListener("loadedmetadata", () => {
 video.addEventListener("ratechange", () => {
   if (vod) $("speed-label").textContent = speedText(video.playbackRate);
 });
+
+// ---------- Aspect ratio ----------
+// How the picture is fitted to the player when their shapes differ. Applies to
+// everything, live TV included, and is remembered.
+type Aspect = "fit" | "fill" | "cover" | "stretch";
+const ASPECTS: { id: Aspect; name: string; hint: string }[] = [
+  { id: "fit", name: "Original", hint: "Whole picture, black bars if needed" },
+  { id: "fill", name: "Fill", hint: "Smaller bars, trims the edges a little" },
+  { id: "cover", name: "Cover", hint: "No bars, crops the edges" },
+  { id: "stretch", name: "Stretch to screen", hint: "No bars, nothing cropped, distorts" },
+];
+function aspect(): Aspect {
+  const a = store.get<string>("aspect", "fit");
+  return ASPECTS.find((x) => x.id === a)?.id ?? "fit";
+}
+function applyAspect() {
+  const a = aspect();
+  $("btn-aspect").classList.toggle("on", a !== "fit");
+  if (mpvActive()) void mpvSetAspect(a);
+  video.style.objectFit = a === "stretch" ? "fill" : a === "fit" ? "contain" : "cover";
+  // "Fill" is halfway between fitting and covering. Padding shrinks the area the
+  // picture covers to that halfway size; scaling the element instead would
+  // scale the webview's own playback controls along with it.
+  let padX = 0;
+  let padY = 0;
+  const { videoWidth: vw, videoHeight: vh, offsetWidth: W, offsetHeight: H } = video;
+  if (a === "fill" && !mpvActive() && vw && vh) {
+    const fit = Math.min(W / vw, H / vh);
+    const scale = (fit + Math.max(W / vw, H / vh)) / 2;
+    padX = Math.max(0, (W - vw * scale) / 2);
+    padY = Math.max(0, (H - vh * scale) / 2);
+  }
+  video.style.padding = `${padY}px ${padX}px`;
+}
+function openAspectMenu() {
+  if (!toggleMenu("aspect-menu")) return;
+  const menu = $("aspect-menu");
+  menu.innerHTML = ASPECTS.map(
+    (a) => `<button class="p-opt${a.id === aspect() ? " on" : ""}" data-aspect="${a.id}">${a.name}<small>${a.hint}</small></button>`,
+  ).join("");
+  menu.querySelectorAll<HTMLButtonElement>("[data-aspect]").forEach((b) =>
+    b.addEventListener("click", () => {
+      store.set("aspect", b.dataset.aspect);
+      applyAspect();
+      closeTrackMenus();
+    }),
+  );
+}
+video.addEventListener("resize", applyAspect); // the picture's own size changed
+new ResizeObserver(applyAspect).observe(video, { box: "border-box" });
+
+// ---------- Resolution ----------
+// Providers send a movie or episode in one resolution, so a lower one is made on
+// this computer: by the converter, or inside mpv when the native player is on.
+// Going above the source adds no detail, so those choices are shown but disabled.
+// Live channels only offer the resolutions the channel itself carries.
+const RESOLUTIONS = [2160, 1440, 1080, 720, 480, 120];
+let quality: number | null = null; // null = original
+let source = { url: "", w: 0, h: 0 }; // the original picture's size
+
+const resName = (r: number) => (r === 2160 ? "4K" : `${r}p`);
+
+function setSourceSize(url: string, w: number, h: number) {
+  if (!(w > 0 && h > 0)) return;
+  source = { url, w, h };
+  if (!$("quality-menu").classList.contains("hidden")) renderQualityMenu();
+}
+video.addEventListener("resize", () => {
+  if (vod?.stage === "direct" && !mpvActive()) setSourceSize(vod.upstream, video.videoWidth, video.videoHeight);
+});
+
+/** Whether a picture is larger than resolution `r`. Widescreen films are short
+ *  (1080p is often 1920x800), so compare against the whole 16:9 frame. The 2%
+ *  absorbs encoder padding such as 1920x1088. */
+const largerThan = (w: number, h: number, r: number) => h > r * 1.02 || w > ((r * 16) / 9) * 1.02;
+
+function sizeName(w: number, h: number): string {
+  const r = RESOLUTIONS.find((x) => !largerThan(w, h, x) && (h >= x * 0.95 || w >= ((x * 16) / 9) * 0.95));
+  return r ? resName(r) : `${h}p`;
+}
+
+/** The live channel's own resolutions, as hls.js level indexes, highest first. */
+function liveLevels(): { i: number; h: number }[] {
+  if (vod || !hls) return [];
+  const best = new Map<number, number>(); // height -> last (highest bitrate) level
+  hls.levels.forEach((l, i) => l.height && best.set(l.height, i));
+  return [...best].map(([h, i]) => ({ i, h })).sort((a, b) => b.h - a.h);
+}
+
+function renderQualityMenu() {
+  const menu = $("quality-menu");
+  if (!vod) {
+    const auto = !hls || hls.autoLevelEnabled;
+    menu.innerHTML =
+      `<button class="p-opt${auto ? " on" : ""}" data-level="-1">Auto</button>` +
+      liveLevels()
+        .map((l) => `<button class="p-opt${!auto && hls?.loadLevel === l.i ? " on" : ""}" data-level="${l.i}">${resName(l.h)}</button>`)
+        .join("");
+    menu.querySelectorAll<HTMLButtonElement>("[data-level]").forEach((b) =>
+      b.addEventListener("click", () => {
+        if (hls) hls.nextLevel = Number(b.dataset.level);
+        closeTrackMenus();
+        updateTrackButtons();
+      }),
+    );
+    return;
+  }
+  const known = source.url === vod.upstream;
+  const canConvert = transcodeReady || mpvActive();
+  menu.innerHTML =
+    `<button class="p-opt${quality == null ? " on" : ""}" data-res="">Original${known ? ` · ${sizeName(source.w, source.h)}` : ""}</button>` +
+    RESOLUTIONS.filter((r) => !known || resName(r) !== sizeName(source.w, source.h))
+      .map((r) => {
+        const why = !canConvert ? "Needs the converter" : known && !largerThan(source.w, source.h, r) ? "Higher than this video" : "";
+        return `<button class="p-opt${quality === r ? " on" : ""}" data-res="${r}"${why ? " disabled" : ""}>${resName(r)}${why ? `<small>${why}</small>` : ""}</button>`;
+      })
+      .join("");
+  menu.querySelectorAll<HTMLButtonElement>("[data-res]").forEach((b) =>
+    b.addEventListener("click", () => void selectQuality(b.dataset.res ? Number(b.dataset.res) : null)),
+  );
+}
+function openQualityMenu() {
+  if (toggleMenu("quality-menu")) renderQualityMenu();
+}
+
+async function selectQuality(r: number | null) {
+  closeTrackMenus();
+  if (!vod || quality === r) return;
+  quality = r;
+  updateTrackButtons();
+  if (mpvActive()) {
+    if (await mpvSetResolution(r)) return; // changes in place
+    quality = null;
+    updateTrackButtons();
+    toast("Couldn't change the resolution.");
+    return;
+  }
+  // Same as switching audio: restart the converter where we are.
+  void startTranscode(r == null && !vod.needsFull ? "audio" : "full", currentVodTime() || vod.offset);
+}
 
 // --- Subtitle rendering: poll the growing WebVTT sidecar and feed cues in ---
 
