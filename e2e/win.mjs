@@ -81,6 +81,17 @@ try {
   await run("slow mkv subtitles click", "5", { subs: true, secs: 60 });
   await run("mp4 always-convert", "1", { force: true });
   await run("mkv hevc eac3", "3", { secs: 80 });
+  const pic = () => page.evaluate(() => { const v = document.getElementById("video"), c = getComputedStyle(v); return `${v.videoWidth}x${v.videoHeight} t=${v.currentTime.toFixed(1)} fit=${c.objectFit} pad=${c.paddingLeft}/${c.paddingTop} err=${!document.getElementById("p-error").classList.contains("hidden")}`; });
+  const pick = async (btn, sel) => page.evaluate(([b, s]) => { document.getElementById(b).click(); const o = document.querySelector(s); const t = document.getElementById(b.replace("btn-", "") + "-menu").innerText.replace(/\s+/g, " "); o?.click(); return `${!!o && !o.disabled} [${t}]`; }, [btn, sel]);
+  for (const id of ["1", "3"]) {
+    await page.evaluate((n) => { [...document.querySelectorAll("#home [data-card]")].find((c) => c.innerText.includes(n)).click(); }, movies.find((m) => m[0] === id)[2]);
+    await page.waitForSelector("#d-play"); await page.evaluate(() => (document.getElementById("d-restart") ?? document.getElementById("d-play")).click());
+    await sleep(12000); note(`${label} | quality ${id} before: ${await pic()}`);
+    for (const r of ["120", ""]) { const m = await pick("btn-quality", `[data-res="${r}"]`); await sleep(12000); note(`${label} | quality ${id} -> ${r || "original"}: ${await pic()} ${m}`); }
+    for (const x of ["fill", "cover", "stretch", "fit"]) { const m = await pick("btn-aspect", `[data-aspect=${x}]`); await sleep(400); note(`${label} | aspect ${x}: ${await pic()} ${m.slice(0, 5)}`); }
+    await page.evaluate(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))); await sleep(1500);
+    await page.evaluate(() => document.getElementById("details").classList.add("hidden"));
+  }
   await run("dead link", "4", { secs: 60 });
 } catch (e) { note(`${label} | harness: ${e.message}`); }
 note(`${label} | stray init.mp4 in working folder: ${fs.existsSync(path.join(cwd, "init.mp4"))}`);

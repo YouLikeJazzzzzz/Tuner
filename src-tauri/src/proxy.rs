@@ -18,6 +18,7 @@ use axum::{
 use reqwest::Url;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
@@ -29,6 +30,8 @@ struct ProxyState {
     ffmpeg: Option<String>,
     /// The one live transcode session (the app plays one thing at a time).
     hls: Arc<Mutex<Option<HlsSession>>>,
+    /// Counts starts and stops, so a slow start can tell it's been superseded.
+    hls_turn: Arc<AtomicU64>,
 }
 
 /// A running ffmpeg producing an HLS playlist + segments in its own temp dir.
@@ -58,6 +61,7 @@ pub async fn start(client: reqwest::Client, ffmpeg: Option<String>) -> std::io::
         client,
         ffmpeg,
         hls: Arc::new(Mutex::new(None)),
+        hls_turn: Arc::new(AtomicU64::new(0)),
     };
     let app = Router::new()
         .route("/{token}/p", get(relay).options(preflight))
@@ -235,7 +239,8 @@ fn rewrite_uri_attrs(line: &str, resolve: &dyn Fn(&str) -> String) -> String {
 ///
 /// `mode=audio` copies the video and only re-encodes audio to AAC (cheap; fixes
 /// MKV / AC3 / DTS). `mode=full` also re-encodes video to H.264 (for HEVC etc.).
-/// `start` seeks by starting ffmpeg at that offset in seconds.
+/// `start` seeks by starting ffmpeg at that offset in seconds. `height` (with
+/// `mode=full`) shrinks the picture to that resolution, e.g. 480 for 480p.
 async fn hls_start(
     State(st): State<ProxyState>,
     Path(token): Path<String>,
@@ -264,6 +269,11 @@ async fn hls_start(
     // their type (ffmpeg's 0:a:N / 0:s:N addressing).
     let audio = q.get("audio").and_then(|s| s.parse::<usize>().ok()).filter(|n| *n < 64);
     let sub = q.get("sub").and_then(|s| s.parse::<usize>().ok()).filter(|n| *n < 64);
+
+    // Reading the source's codecs below can take a second; if another start or a
+    // stop comes in meanwhile, this one must not take the slot from it.
+    let turn = st.hls_turn.fetch_add(1, Ordering::SeqCst) + 1;
+    let height = q.get("height").and_then(|s| s.parse::<u32>().ok()).filter(|h| (100..=2160).contains(h));
 
     let id = uuid::Uuid::new_v4().simple().to_string();
     let dir = std::env::temp_dir().join(format!("tuner-hls-{id}"));
@@ -319,7 +329,13 @@ async fn hls_start(
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
             "-g", "48", "-sc_threshold", "0",
             "-force_key_frames", "expr:gte(t,n_forced*1)",
+            // 10-bit sources (most 4K HEVC) would otherwise become 10-bit H.264,
+            // which neither webview can decode.
+            "-pix_fmt", "yuv420p",
         ]);
+        if let Some(h) = height {
+            cmd.arg("-vf").arg(scale_filter(h));
+        }
     } else {
         cmd.args(["-c:v", "copy"]);
         if is_hevc {
@@ -370,7 +386,14 @@ async fn hls_start(
     // Install as the single active session; dropping the old one kills it and
     // removes its files.
     let playlist = dir.join("index.m3u8");
-    *st.hls.lock().unwrap() = Some(HlsSession { id: id.clone(), dir, child });
+    {
+        let mut slot = st.hls.lock().unwrap();
+        let session = HlsSession { id: id.clone(), dir, child };
+        if st.hls_turn.load(Ordering::SeqCst) != turn {
+            return fail(StatusCode::CONFLICT, "superseded");
+        }
+        *slot = Some(session);
+    }
 
     // Wait until the playlist exists and lists a segment, so the player never
     // sees a 404 and gives up. A remote movie can take a while to start. Poll
@@ -401,8 +424,20 @@ async fn hls_start(
 
     // ffmpeg never produced a segment. Report its error and clean up.
     let log = std::fs::read_to_string(std::env::temp_dir().join("tuner-ffmpeg.log")).unwrap_or_default();
-    *st.hls.lock().unwrap() = None;
+    // Only our own session: a newer one may have taken the slot meanwhile.
+    let mut slot = st.hls.lock().unwrap();
+    if slot.as_ref().is_some_and(|s| s.id == id) {
+        *slot = None;
+    }
+    drop(slot);
     fail(StatusCode::GATEWAY_TIMEOUT, format!("transcode produced nothing. {log}"))
+}
+
+/// Shrinks the picture to fit resolution `h`'s 16:9 frame (480 -> 853x480),
+/// keeping its shape and never enlarging it. H.264 needs even dimensions.
+fn scale_filter(h: u32) -> String {
+    let w = (h * 16 + 4) / 9;
+    format!("scale=w='min({w},iw)':h='min({h},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2")
 }
 
 /// An output path the way ffmpeg needs it. Its HLS muxer finds the playlist's
@@ -504,13 +539,15 @@ async fn hls_stop(State(st): State<ProxyState>, Path(token): Path<String>) -> Re
     if token != st.token {
         return fail(StatusCode::FORBIDDEN, "bad token");
     }
+    st.hls_turn.fetch_add(1, Ordering::SeqCst);
     *st.hls.lock().unwrap() = None;
     cors(StatusCode::NO_CONTENT.into_response())
 }
 
 /// Lists the audio and subtitle tracks of the thing currently transcoding, read
 /// from the active ffmpeg's own log (so no second connection to the provider).
-/// Returns `{ "audio": [...], "subs": [...] }`; each entry has `i` (the 0-based
+/// Returns `{ "audio": [...], "subs": [...], "video": {w, h} | null }` (`video` is
+/// the source's picture size); each track entry has `i` (the 0-based
 /// index within its type, for 0:a:i / 0:s:i), `lang`, `codec`, and for subs
 /// `text` (whether it can become WebVTT).
 async fn probe(State(st): State<ProxyState>, Path(token): Path<String>) -> Response {
@@ -519,7 +556,8 @@ async fn probe(State(st): State<ProxyState>, Path(token): Path<String>) -> Respo
     }
     let log = std::fs::read_to_string(std::env::temp_dir().join("tuner-ffmpeg.log")).unwrap_or_default();
     let (audio, subs) = parse_streams(&log);
-    let body = serde_json::json!({ "audio": audio, "subs": subs }).to_string();
+    let video = parse_video_size(&log).map(|(w, h)| serde_json::json!({ "w": w, "h": h }));
+    let body = serde_json::json!({ "audio": audio, "subs": subs, "video": video }).to_string();
     let mut res = (StatusCode::OK, body).into_response();
     res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
     cors(res)
@@ -581,9 +619,29 @@ fn parse_streams(log: &str) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) 
     (audio, subs)
 }
 
+/// The source picture's size, from the input's `Video: h264, yuv420p, 1920x1080`
+/// line. Cover art is listed as a video stream too, so it's skipped.
+fn parse_video_size(log: &str) -> Option<(u32, u32)> {
+    log.lines()
+        .map(str::trim)
+        .skip_while(|t| !t.starts_with("Input #"))
+        .take_while(|t| !t.starts_with("Output #") && !t.starts_with("Stream mapping:"))
+        .filter(|t| t.starts_with("Stream #") && t.contains(": Video: ") && !t.contains("(attached pic)"))
+        .find_map(|t| {
+            t.split([' ', ',']).find_map(|s| {
+                let (w, h) = s.split_once('x')?;
+                let (w, h) = (w.parse().ok()?, h.parse().ok()?);
+                (w > 0 && h > 0).then_some((w, h)) // not a codec tag like 0x31637661
+            })
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Conversions share one ffmpeg log file, so tests that start one take turns.
+    static CONVERTING: Mutex<()> = Mutex::new(());
 
     #[test]
     fn parses_audio_and_subtitle_streams() {
@@ -617,6 +675,20 @@ Output #0, hls, to 'index.m3u8':
         assert_eq!(subs[0]["text"], true);
         // Bitmap subtitle: listed but marked not-text (the UI skips it).
         assert_eq!(subs[1]["text"], false);
+    }
+
+    #[test]
+    fn parses_source_video_size() {
+        let log = "\
+Input #0, matroska,webm, from 'http://x':
+  Stream #0:0: Video: mjpeg (Baseline), yuvj420p(pc), 600x900, 90k tbr (attached pic)
+  Stream #0:1(eng): Video: h264 (High) (avc1 / 0x31637661), yuv420p(tv, bt709), 1920x800 [SAR 1:1 DAR 12:5], 24 fps
+Stream mapping:
+Output #0, hls, to 'index.m3u8':
+  Stream #0:0: Video: h264, yuv420p, 1152x480
+";
+        assert_eq!(parse_video_size(log), Some((1920, 800)));
+        assert_eq!(parse_video_size("Stream mapping:"), None);
     }
 
     #[test]
@@ -687,6 +759,7 @@ Output #0, hls, to 'index.m3u8':
     /// valid playlist and a playable segment. Skips if ffmpeg isn't installed.
     #[tokio::test]
     async fn transcodes_mkv_to_hls() {
+        let _turn = CONVERTING.lock().unwrap_or_else(|e| e.into_inner());
         if which("ffmpeg").is_none() {
             eprintln!("skipping: ffmpeg not found");
             return;
@@ -763,6 +836,7 @@ Output #0, hls, to 'index.m3u8':
     /// transcode muxes that subtitle to a WebVTT sidecar. Skips without ffmpeg.
     #[tokio::test]
     async fn muxes_subtitle_to_webvtt() {
+        let _turn = CONVERTING.lock().unwrap_or_else(|e| e.into_inner());
         if which("ffmpeg").is_none() {
             eprintln!("skipping: ffmpeg not found");
             return;
@@ -844,6 +918,53 @@ Output #0, hls, to 'index.m3u8':
         assert!(j["audio"].as_array().unwrap().len() >= 1, "probe audio: {j}");
         assert_eq!(j["subs"][0]["text"], true, "probe subs: {j}");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Asks for a lower resolution from a 10-bit widescreen file and checks what
+    /// comes out: fits the 16:9 frame, keeps its shape, 8-bit so it's playable.
+    #[tokio::test]
+    async fn converts_to_a_lower_resolution() {
+        let _turn = CONVERTING.lock().unwrap_or_else(|e| e.into_inner());
+        if which("ffmpeg").is_none() || which("ffprobe").is_none() {
+            eprintln!("skipping: ffmpeg/ffprobe not found");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("tuner-res-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("r.mp4");
+        let ok = std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=3:size=1280x534:rate=25",
+                   "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le", "-movflags", "+faststart", "-y"])
+            .arg(&src)
+            .status().unwrap().success();
+        assert!(ok, "failed to make test video");
+        let bytes = std::fs::read(&src).unwrap();
+        let app = Router::new().route("/r.mp4", get(move || async move { bytes }));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+
+        let client = reqwest::Client::new();
+        let base = start(client.clone(), Some("ffmpeg".into())).await.unwrap();
+        let enc: String = url::form_urlencoded::byte_serialize(format!("{up}/r.mp4").as_bytes()).collect();
+        // 480p shrinks it; 1080p is above the source, so the size stays put.
+        for (height, want) in [(480, "h264,852,356,yuv420p"), (1080, "h264,1280,534,yuv420p")] {
+            let res = client.get(format!("{base}/hlsstart?u={enc}&mode=full&start=0&height={height}")).send().await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let id = res.text().await.unwrap();
+            // The init file alone doesn't carry the pixel format; add the first segment.
+            let session = std::env::temp_dir().join(format!("tuner-hls-{id}"));
+            let mut clip = std::fs::read(session.join("init.mp4")).unwrap();
+            clip.extend(std::fs::read(session.join("s00000.m4s")).unwrap());
+            let sample = dir.join("out.mp4");
+            std::fs::write(&sample, clip).unwrap();
+            let out = std::process::Command::new("ffprobe")
+                .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,width,height,pix_fmt", "-of", "csv=p=0"])
+                .arg(&sample)
+                .output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), want);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

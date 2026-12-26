@@ -22,6 +22,8 @@ export interface MpvTrack {
   codec: string;
   title: string;
   selected: boolean;
+  w: number; // video tracks: the original picture size
+  h: number;
 }
 
 let active = false; // mpv is the current player (video should show through)
@@ -145,6 +147,42 @@ export const mpvSetSub = (id: number | null) => set("sid", id == null ? "no" : i
 export async function mpvTracks(): Promise<MpvTrack[]> {
   if (!active) return [];
   return invoke<MpvTrack[]>("native_mpv_tracks").catch(() => []);
+}
+
+/** How the picture fills the video area: whole, halfway to filled, filled, or
+ *  stretched out of shape. */
+export function mpvSetAspect(mode: "fit" | "fill" | "cover" | "stretch") {
+  void set("keepaspect", mode !== "stretch");
+  void set("panscan", mode === "cover" ? 1 : mode === "fill" ? 0.5 : 0);
+}
+
+let resolution: number | null = null; // what mpv is currently set to
+
+/** Caps the picture at a resolution (its 16:9 frame), or null for the original.
+ *  The scaler works on ordinary memory frames, so hardware decoding has to copy
+ *  them back while it's on. Returns false if mpv refused. */
+export async function mpvSetResolution(height: number | null): Promise<boolean> {
+  if (!active) return false;
+  if (height === resolution) return true;
+  const put = (name: string, value: string) => invoke("native_mpv_set", { name, value });
+  try {
+    if (height == null) {
+      await put("vf", "");
+      await put("hwdec", "auto-safe");
+    } else {
+      const w = Math.round((height * 16) / 9);
+      await put("hwdec", "auto-copy-safe");
+      await put("vf", `lavfi=[scale=w='min(${w},iw)':h='min(${height},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2]`);
+    }
+    resolution = height;
+    return true;
+  } catch (e) {
+    console.warn("[mpv] resolution change failed:", e);
+    await put("vf", "").catch(() => {});
+    await put("hwdec", "auto-safe").catch(() => {});
+    resolution = null;
+    return false;
+  }
 }
 
 /** Fits the picture to a rectangle of the window (the player's video area),

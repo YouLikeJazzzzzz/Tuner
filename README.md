@@ -45,6 +45,9 @@ system's own webview for rendering.
 - **Subtitles and audio tracks.** For movies and episodes, the player can switch
   between embedded audio tracks (languages/codecs) and turn on embedded text
   subtitles, both pulled straight from the file. See [Subtitles & audio](#subtitles--audio-tracks).
+- **Aspect ratio and resolution.** Fit the picture as Original, Fill, Cover or
+  Stretch to screen, and play movies and episodes at a lower resolution. See
+  [Aspect ratio & resolution](#aspect-ratio--resolution).
 - **Controller navigation.** Drive the whole app with a gamepad — **Xbox**,
   **PlayStation (DualSense)** or the **Xbox Ally X's** built-in pads. The stick
   or D-pad moves a focus cursor through the UI; the buttons select, go back and
@@ -315,6 +318,23 @@ on subtitles, Tuner runs the stream through its bundled `ffmpeg`, which maps the
 chosen audio and extracts the subtitle to WebVTT in the same pass — a single
 connection to your provider, no second stream. If a title has no embedded text
 subtitles, the menu says so. Tuner does not download external subtitle files.
+
+## Aspect ratio & resolution
+
+**Aspect** in the player's top bar sets how the picture fits the screen, for
+movies, episodes and live TV. Tuner remembers the choice.
+
+- **Original** shows the whole picture, with black bars if the shapes differ.
+- **Fill** goes halfway: smaller bars, with a little trimmed off the edges.
+- **Cover** removes the bars by cropping the edges.
+- **Stretch to screen** removes the bars without cropping, by distorting.
+
+**Quality** offers 4K, 1440p, 1080p, 720p, 480p and 120p. Providers send a movie
+or episode in one resolution, so Tuner makes the lower ones on your computer.
+That means it doesn't reduce how much is downloaded, and resolutions above the
+video's own are disabled. The choice carries over to the next episode and resets
+when you close the player. Live channels show **Quality** only when the channel
+itself offers several resolutions; there, a lower one does download less.
 
 ## Project layout
 

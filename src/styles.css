@@ -247,7 +247,12 @@ body.has-bg .topbar { border-color: transparent; }
 .p-opt { display: block; width: 100%; text-align: left; background: none !important; border: 0 !important; color: var(--text); padding: 8px 10px !important; border-radius: 7px; font-size: 13px; }
 .p-opt:hover { background: var(--panel-2) !important; }
 .p-opt.on { color: var(--accent); font-weight: 600; }
-.p-opt.on::after { content: "✓"; float: right; }
+.p-opt.on { position: relative; padding-right: 30px !important; }
+.p-opt.on::after { content: "✓"; position: absolute; right: 10px; top: 8px; }
+#aspect-menu { min-width: 260px; }
+.p-opt small { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; font-weight: 400; }
+.p-opt:disabled { opacity: .45; cursor: default; }
+.p-opt:disabled:hover { background: none !important; }
 .p-opt-empty { padding: 10px; color: var(--muted); font-size: 13px; }
 /* Readable subtitle cues over any video */
 video::cue { background: rgba(0,0,0,.6); color: #fff; font-size: 1.05em; line-height: 1.3; }
