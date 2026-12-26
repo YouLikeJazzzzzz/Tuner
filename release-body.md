@@ -1,18 +1,22 @@
-<img width="3200" height="1800" alt="Tuner v1.3.6 — Windows playback, back on track." src="https://raw.githubusercontent.com/YouLikeJazzzzzz/Tuner/v1.3.6/.github/release-banners/v1.3.6.png" />
+<img width="3200" height="1800" alt="Tuner v1.3.7 — Your screen, your picture." src="https://raw.githubusercontent.com/YouLikeJazzzzzz/Tuner/v1.3.7/.github/release-banners/v1.3.7.png" />
 
-**Windows playback is back on track.** On Windows, some videos opened a command window and then sat on "Preparing stream" forever. Clicking Subtitles did the same thing. This patch fixes both.
+**Your screen, your picture.** The player has two new menus in the top bar: one for the aspect ratio, one for the resolution.
 
 ### What changed
-- **Converted videos start again on Windows.** When a video can't play directly, Tuner converts it on the fly. Since v1.3.2, one file the player needs was being saved to the wrong folder on Windows, so the video never started.
-- **Subtitles work again on Windows.** Turning on subtitles uses the same converter, so it was stuck for the same reason. The subtitle menu now waits for the track list, and lines show up on time.
-- **Converted videos start at the beginning.** On Windows they could skip ahead by several seconds.
-- **No more command windows.** The converter now runs hidden in the background.
-- **No more endless loading.** If a video really can't be played, Tuner now says so and suggests VLC instead of loading forever.
+- **Choose the aspect ratio.** The new Aspect menu works for movies, episodes and live TV, and Tuner remembers your choice.
+  - **Original** shows the whole picture, with black bars if needed.
+  - **Fill** shrinks the bars and trims the edges a little.
+  - **Cover** removes the bars by cropping the edges.
+  - **Stretch to screen** removes the bars without cropping, by stretching the picture.
+- **Pick a resolution.** The new Quality menu offers 4K, 1440p, 1080p, 720p, 480p and 120p for movies and episodes, up to the resolution of the video itself. Your pick carries over to the next episode.
+- **Live channels too, when they support it.** If a channel comes in several resolutions, you can pick one or leave it on Auto.
+- **Smoother switching.** Changing title, track or resolution quickly no longer risks stopping the new video.
+- **Better 10-bit support.** Videos in 10-bit color that need a full conversion now come out in a format the player can show.
 
 ### Notes
-- This is a Windows fix. Playback on macOS is unchanged.
+- For movies and episodes, Tuner makes the lower resolutions on your computer, so they don't use less internet data.
+- Resolutions higher than the video are grayed out, because they wouldn't add any detail.
 - macOS builds are Apple Silicon only.
-- If a video still won't start on Windows, tell us which one and what the message says.
 
 ---
 Download the installer for your platform below. The app auto-updates to future releases.
