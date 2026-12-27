@@ -1,7 +1,11 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Tuner",
+<<<<<<< HEAD
   "version": "1.3.7",
+=======
+  "version": "1.3.8",
+>>>>>>> fix/audio-tracks-and-overlay
   "identifier": "app.tuner.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",

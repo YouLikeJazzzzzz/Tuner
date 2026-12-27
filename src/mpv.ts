@@ -194,3 +194,12 @@ export function mpvSetVideoArea(left: number, top: number, right: number, bottom
   void set("video-margin-ratio-right", r(right));
   void set("video-margin-ratio-bottom", r(bottom));
 }
+
+let subsLifted = false;
+
+/** Moves subtitles up while the control strip covers the bottom of the picture. */
+export function mpvLiftSubs(up: boolean) {
+  if (up === subsLifted) return;
+  subsLifted = up;
+  void set("sub-pos", up ? 90 : 100);
+}

@@ -13,7 +13,9 @@ const x264 = ["-c:v","libx264","-preset","ultrafast","-g","48","-pix_fmt","yuv42
 mk("1.mp4", [...V, ...x264, "-c:a","aac","-movflags","+faststart"]);
 mk("2.mkv", [...V, "-i", srt, "-map","0:v","-map","1:a","-map","2:s", ...x264, "-c:a","ac3","-c:s","srt","-metadata:s:s:0","language=eng"]);
 mk("3.mkv", [...V, "-i", srt, "-map","0:v","-map","1:a","-map","2:s", "-c:v","libx265","-preset","ultrafast","-x265-params","log-level=error","-c:a","eac3","-c:s","srt","-metadata:s:s:0","language=eng"]);
-const movies = [["1","mp4","A mp4 h264"],["2","mkv","B mkv h264 ac3 subs"],["3","mkv","C mkv hevc eac3 subs"],["4","mkv","D dead link"],["5","mkv","E slow mkv subs"]];
+mk("6.mkv", [...V, "-f","lavfi","-i","sine=frequency=880:duration=90", "-map","0:v","-map","1:a","-map","2:a", ...x264, "-c:a:0","aac","-c:a:1","ac3","-metadata:s:a:0","language=jpn","-metadata:s:a:1","language=eng"]);
+mk("7.mp4", [...V, "-f","lavfi","-i","sine=frequency=880:duration=90", "-map","0:v","-map","1:a","-map","2:a", ...x264, "-c:a","aac","-movflags","+faststart","-metadata:s:a:0","language=jpn","-metadata:s:a:1","language=eng"]);
+const movies = [["6","mkv","F dual mkv"],["7","mp4","G dual mp4"],["1","mp4","A mp4 h264"],["2","mkv","B mkv h264 ac3 subs"],["3","mkv","C mkv hevc eac3 subs"],["4","mkv","D dead link"],["5","mkv","E slow mkv subs"]];
 http.createServer((q, r) => {
   const u = new URL(q.url, "http://x"); const js = (o) => { r.setHeader("content-type","application/json"); r.end(JSON.stringify(o)); };
   if (u.pathname === "/player_api.php") {
@@ -74,7 +76,33 @@ async function run(name, id, { force = false, subs = false, secs = 50 } = {}) {
   await page.evaluate(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); }); await sleep(1500);
   await page.evaluate(() => document.getElementById("details").classList.add("hidden"));
 }
+// The tone that's really coming out: 440 Hz is the Japanese track, 880 Hz the English dub.
+const tone = () => page.evaluate(async () => { const v = document.getElementById("video"); if (v.src && !v.src.startsWith("blob:")) return "direct";
+  const c = (window.__ac ??= new AudioContext()); await Promise.race([c.resume(), new Promise((r) => setTimeout(r, 1000))]); if (c.state !== "running") return `no audio device (${c.state})`;
+  if (!window.__an) { window.__an = c.createAnalyser(); window.__an.fftSize = 8192; c.createMediaElementSource(v).connect(window.__an); window.__an.connect(c.destination); }
+  await new Promise((r) => setTimeout(r, 1500)); const a = window.__an, d = new Float32Array(a.frequencyBinCount); a.getFloatFrequencyData(d); let m = 0; d.forEach((x, i) => { if (x > d[m]) m = i; }); return `${Math.round(m * c.sampleRate / a.fftSize)}Hz@${d[m].toFixed(0)}dB`; });
+const audioMenu = async () => { const vis = await page.evaluate(() => { const b = document.getElementById("btn-audio"); const h = b.classList.contains("hidden"); b.click(); return !h; });
+  for (let i = 0; i < 40; i++) { await sleep(500); if (!(await page.evaluate(() => /Loading/.test(document.getElementById("audio-menu").textContent)))) break; }
+  return `button=${vis} [${await page.evaluate(() => [...document.querySelectorAll("#audio-menu > *")].map((e) => e.textContent + (e.classList.contains("on") ? "*" : "")).join(" | "))}]`; };
+async function dubs(id) {
+  await page.evaluate(() => localStorage.setItem("settings", JSON.stringify({ forceTranscode: false, launchSound: false })));
+  await page.evaluate((n) => { [...document.querySelectorAll("#home [data-card]")].find((c) => c.innerText.includes(n)).click(); }, movies.find((m) => m[0] === id)[2]);
+  await page.waitForSelector("#d-play"); await page.evaluate(() => (document.getElementById("d-restart") ?? document.getElementById("d-play")).click());
+  await sleep(7000); const s0 = await state(); note(`${label} | dub ${id} start: t=${s0.t} ${await tone()} ${await audioMenu()}`);
+  for (const i of [1, 0, 1]) {
+    await page.evaluate((n) => { if (document.getElementById("audio-menu").classList.contains("hidden")) document.getElementById("btn-audio").click(); document.querySelector(`[data-audio="${n}"]`).click(); }, i);
+    await sleep(7000); const s = await state(); note(`${label} | dub ${id} -> ${i ? "English" : "Japanese"}: t=${s.t} w=${s.w} loading=${s.load} err=${s.err.slice(0, 200)} tone=${await tone()} ${await audioMenu()}`);
+    await page.evaluate(() => document.body.click());
+  }
+  for (const a of ["stretch", "cover", "fit"]) {
+    await page.evaluate((x) => { document.getElementById("btn-aspect").click(); document.querySelector(`[data-aspect=${x}]`).click(); }, a);
+    note(`${label} | ${a}: ` + await page.evaluate(() => { const v = document.getElementById("video"), r = v.getBoundingClientRect(), c = getComputedStyle(v), b = getComputedStyle(document.getElementById("tbar")); return `video=${r.x},${r.y},${r.width}x${r.height} window=${innerWidth}x${innerHeight} fit=${c.objectFit} pad=${c.padding} bar=${b.backgroundColor}/${b.position}`; }));
+  }
+  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))); await sleep(1500);
+  await page.evaluate(() => document.getElementById("details").classList.add("hidden"));
+}
 try {
+  await dubs("6"); await dubs("7");
   await run("mp4 direct", "1");
   await run("mkv ac3 direct", "2");
   await run("mkv subtitles click", "2", { subs: true, secs: 60 });
