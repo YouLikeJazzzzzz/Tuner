@@ -68,6 +68,7 @@ pub async fn start(client: reqwest::Client, ffmpeg: Option<String>) -> std::io::
         .route("/{token}/hlsstart", get(hls_start).options(preflight))
         .route("/{token}/hlsstop", get(hls_stop).options(preflight))
         .route("/{token}/probe", get(probe).options(preflight))
+        .route("/{token}/tracks", get(tracks).options(preflight))
         .route("/{token}/hls/{id}/{file}", get(hls_file).options(preflight))
         .with_state(state);
 
@@ -290,7 +291,7 @@ async fn hls_start(
     // keep HEVC as hvc1-tagged fMP4 (which Safari/VideoToolbox decode natively,
     // unlike HEVC in MPEG-TS) and pass already-AAC audio through untouched, so the
     // common macOS case becomes a near-instant remux instead of a full re-encode.
-    let (is_hevc, is_aac) = if full { (false, false) } else { probe_codecs(ffmpeg, &input).await };
+    let (is_hevc, is_aac) = if full { (false, false) } else { probe_codecs(ffmpeg, &input, audio).await };
 
     let stderr = std::fs::File::create(std::env::temp_dir().join("tuner-ffmpeg.log"))
         .map(std::process::Stdio::from)
@@ -461,9 +462,32 @@ pub fn no_console(cmd: &mut std::process::Command) {
 
 /// Reads the source's video/audio codecs from ffmpeg's stream list (a short
 /// header read, closed before the transcode opens its own connection). Used so
-/// the copy path can hvc1-tag HEVC and pass AAC audio through. Returns
+/// the copy path can hvc1-tag HEVC and pass AAC audio through. `audio` is the
+/// chosen audio track; without one ffmpeg picks, so off macOS every track has to be
+/// AAC to copy it (a file often pairs an AAC track with an AC3 one). Returns
 /// `(is_hevc, is_aac)`; on any failure `(false, false)`, which just re-encodes.
-async fn probe_codecs<S: AsRef<std::ffi::OsStr>>(ffmpeg: S, input: &str) -> (bool, bool) {
+async fn probe_codecs<S: AsRef<std::ffi::OsStr>>(ffmpeg: S, input: &str, audio: Option<usize>) -> (bool, bool) {
+    let log = read_header(ffmpeg, input).await;
+    let l = log.to_lowercase();
+    let is_hevc = l.contains("video: hevc") || l.contains("video: h265");
+    // macOS plays AC3 and the like itself, so there one AAC track is reason enough
+    // to copy; Chromium (Windows) goes silent unless the played track is AAC.
+    let copy = if cfg!(target_os = "macos") { l.contains("audio: aac") } else { copies_aac(&parse_streams(&log).0, audio) };
+    (is_hevc, copy)
+}
+
+/// Whether the audio that will be played is already AAC.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn copies_aac(tracks: &[serde_json::Value], chosen: Option<usize>) -> bool {
+    match chosen {
+        Some(n) => tracks.get(n).is_some_and(|t| t["codec"] == "aac"),
+        None => !tracks.is_empty() && tracks.iter().all(|t| t["codec"] == "aac"),
+    }
+}
+
+/// ffmpeg's description of a source (its stream list), from a short header read.
+/// Empty on failure.
+async fn read_header<S: AsRef<std::ffi::OsStr>>(ffmpeg: S, input: &str) -> String {
     use tokio::io::AsyncReadExt;
     let mut cmd = tokio::process::Command::new(ffmpeg);
     no_console(cmd.as_std_mut());
@@ -476,22 +500,19 @@ async fn probe_codecs<S: AsRef<std::ffi::OsStr>>(ffmpeg: S, input: &str) -> (boo
         .args(["-hide_banner", "-analyzeduration", "1500000", "-probesize", "2500000", "-i", input]);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(_) => return (false, false),
+        Err(_) => return String::new(),
     };
-    let mut buf = String::new();
+    let mut buf = Vec::new();
     if let Some(mut err) = child.stderr.take() {
         let _ = tokio::time::timeout(
             std::time::Duration::from_secs(6),
-            err.read_to_string(&mut buf),
+            err.read_to_end(&mut buf),
         )
         .await;
     }
     let _ = child.start_kill();
     let _ = child.wait().await;
-    let l = buf.to_lowercase();
-    let is_hevc = l.contains("video: hevc") || l.contains("video: h265");
-    let is_aac = l.contains("audio: aac");
-    (is_hevc, is_aac)
+    String::from_utf8_lossy(&buf).into_owned() // titles aren't always valid UTF-8
 }
 
 /// Serves a file (playlist or segment) from the active HLS session's temp dir.
@@ -548,15 +569,45 @@ async fn hls_stop(State(st): State<ProxyState>, Path(token): Path<String>) -> Re
 /// from the active ffmpeg's own log (so no second connection to the provider).
 /// Returns `{ "audio": [...], "subs": [...], "video": {w, h} | null }` (`video` is
 /// the source's picture size); each track entry has `i` (the 0-based
-/// index within its type, for 0:a:i / 0:s:i), `lang`, `codec`, and for subs
-/// `text` (whether it can become WebVTT).
+/// index within its type, for 0:a:i / 0:s:i), `lang`, `title`, `codec`, for audio
+/// `on` (whether it's the one being converted), and for subs `text` (whether it
+/// can become WebVTT).
 async fn probe(State(st): State<ProxyState>, Path(token): Path<String>) -> Response {
     if token != st.token {
         return fail(StatusCode::FORBIDDEN, "bad token");
     }
-    let log = std::fs::read_to_string(std::env::temp_dir().join("tuner-ffmpeg.log")).unwrap_or_default();
-    let (audio, subs) = parse_streams(&log);
-    let video = parse_video_size(&log).map(|(w, h)| serde_json::json!({ "w": w, "h": h }));
+    let log = std::fs::read(std::env::temp_dir().join("tuner-ffmpeg.log")).unwrap_or_default();
+    track_list(&String::from_utf8_lossy(&log))
+}
+
+/// The same list for a source that's playing directly, where there's no
+/// conversion to learn it from. This reads the file's header over a short second
+/// connection, so the player only asks when the Audio menu is opened.
+async fn tracks(
+    State(st): State<ProxyState>,
+    Path(token): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if token != st.token {
+        return fail(StatusCode::FORBIDDEN, "bad token");
+    }
+    let Some(ffmpeg) = st.ffmpeg.as_ref() else {
+        return fail(StatusCode::NOT_IMPLEMENTED, "no ffmpeg");
+    };
+    let url = match q.get("u").and_then(|u| Url::parse(u).ok()) {
+        Some(u) if matches!(u.scheme(), "http" | "https") => u,
+        _ => return fail(StatusCode::BAD_REQUEST, "bad url"),
+    };
+    let log = read_header(ffmpeg, &proxied(&st.base, url.as_str())).await;
+    if !log.contains("Stream #") {
+        return fail(StatusCode::BAD_GATEWAY, "couldn't read the file's tracks");
+    }
+    track_list(&log)
+}
+
+fn track_list(log: &str) -> Response {
+    let (audio, subs) = parse_streams(log);
+    let video = parse_video_size(log).map(|(w, h)| serde_json::json!({ "w": w, "h": h }));
     let body = serde_json::json!({ "audio": audio, "subs": subs, "video": video }).to_string();
     let mut res = (StatusCode::OK, body).into_response();
     res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -575,8 +626,11 @@ fn is_text_sub(codec: &str) -> bool {
 /// per-type track lists. Indices are assigned in order of appearance within each
 /// type, matching ffmpeg's `0:a:i` / `0:s:i` addressing.
 fn parse_streams(log: &str) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
-    let mut audio = Vec::new();
-    let mut subs = Vec::new();
+    let mut audio: Vec<serde_json::Value> = Vec::new();
+    let mut subs: Vec<serde_json::Value> = Vec::new();
+    let mut audio_ids: Vec<&str> = Vec::new(); // each audio track's "0:N"
+    let mut last = ' '; // the kind of stream the current metadata lines belong to
+    let mut in_mapping = false;
     // Only the input's stream list, not ffmpeg's "Output #0" block (which has its
     // own re-encoded Stream lines) or the "Stream mapping:" section.
     let mut in_input = false;
@@ -584,16 +638,40 @@ fn parse_streams(log: &str) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) 
         let t = line.trim();
         if t.starts_with("Input #") {
             in_input = true;
+            in_mapping = false;
             continue;
         }
         if t.starts_with("Output #") || t.starts_with("Stream mapping:") {
             in_input = false;
+            in_mapping = t.starts_with("Stream mapping:");
             continue;
+        }
+        if in_mapping {
+            // "Stream #0:2 -> #0:1 (ac3 (native) -> aac (native))"
+            if let Some((from, _)) = t.strip_prefix("Stream #").and_then(|r| r.split_once(" -> ")) {
+                if let Some(n) = audio_ids.iter().position(|id| *id == from) {
+                    audio[n]["on"] = true.into();
+                }
+            }
         }
         if !in_input {
             continue;
         }
-        let Some(rest) = t.strip_prefix("Stream #") else { continue };
+        let Some(rest) = t.strip_prefix("Stream #") else {
+            // A track's own name, e.g. "title           : Latin American Dub".
+            if let Some((_, title)) = t.split_once(": ").filter(|(k, _)| k.trim() == "title") {
+                let track = match last {
+                    'a' => audio.last_mut(),
+                    's' => subs.last_mut(),
+                    _ => None,
+                };
+                if let Some(track) = track {
+                    track["title"] = title.trim().into();
+                }
+            }
+            continue;
+        };
+        last = ' ';
         // Language, if present, is in parens before the "): " that ends the id.
         let lang = rest
             .split_once("): ")
@@ -611,9 +689,12 @@ fn parse_streams(log: &str) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) 
             })
         };
         if let Some(codec) = codec_after(": Audio: ") {
-            audio.push(serde_json::json!({ "i": audio.len(), "lang": lang, "codec": codec }));
+            last = 'a';
+            audio_ids.push(&rest[..rest.find(|c: char| c != ':' && !c.is_ascii_digit()).unwrap_or(rest.len())].trim_end_matches(':'));
+            audio.push(serde_json::json!({ "i": audio.len(), "lang": lang, "title": "", "codec": codec, "on": false }));
         } else if let Some(codec) = codec_after(": Subtitle: ") {
-            subs.push(serde_json::json!({ "i": subs.len(), "lang": lang, "codec": codec, "text": is_text_sub(&codec) }));
+            last = 's';
+            subs.push(serde_json::json!({ "i": subs.len(), "lang": lang, "title": "", "codec": codec, "text": is_text_sub(&codec) }));
         }
     }
     (audio, subs)
@@ -648,14 +729,20 @@ mod tests {
         let log = "\
 Input #0, matroska,webm, from 'http://x':
   Duration: 00:42:00.00, start: 0.000000, bitrate: 3000 kb/s
+  Metadata:
+    title           : The Movie
   Stream #0:0: Video: h264 (High), yuv420p, 1920x1080
+    Metadata:
+      title           : Encoded by someone
   Stream #0:1(eng): Audio: aac (LC), 48000 Hz, stereo
   Stream #0:2(fre): Audio: ac3, 48000 Hz, 5.1
+    Metadata:
+      title           : French: Dub
   Stream #0:3(eng): Subtitle: subrip (default)
   Stream #0:4(spa): Subtitle: hdmv_pgs_subtitle
 Stream mapping:
   Stream #0:0 -> #0:0 (copy)
-  Stream #0:1 -> #0:1 (aac (native) -> aac (native))
+  Stream #0:2 -> #0:1 (ac3 (native) -> aac (native))
 Output #0, hls, to 'index.m3u8':
   Stream #0:0: Video: h264, yuv420p, 1920x1080
   Stream #0:1: Audio: aac (LC), 48000 Hz, stereo
@@ -669,6 +756,15 @@ Output #0, hls, to 'index.m3u8':
         assert_eq!(audio[0]["codec"], "aac");
         assert_eq!(audio[1]["lang"], "fre");
         assert_eq!(audio[1]["codec"], "ac3");
+        assert_eq!(audio[0]["title"], "");
+        assert_eq!(audio[1]["title"], "French: Dub");
+        // ffmpeg picked the second track, so that's the one playing.
+        assert_eq!(audio[0]["on"], false);
+        assert_eq!(audio[1]["on"], true);
+        // Only an AAC track is copied as is; the AC3 one must be converted.
+        assert!(copies_aac(&audio, Some(0)));
+        assert!(!copies_aac(&audio, Some(1)));
+        assert!(!copies_aac(&audio, None));
         assert_eq!(subs.len(), 2);
         assert_eq!(subs[0]["i"], 0);
         assert_eq!(subs[0]["codec"], "subrip");
@@ -829,6 +925,63 @@ Output #0, hls, to 'index.m3u8':
         let bad = client.get(format!("{base}/hls/{id}/..%2f..%2fetc")).send().await.unwrap();
         assert_ne!(bad.status(), StatusCode::OK);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A two-language file: both tracks are listed without converting it, and
+    /// picking the AC3 dub gives that track, as AAC the webviews can play.
+    #[tokio::test]
+    async fn lists_and_switches_audio_languages() {
+        let _turn = CONVERTING.lock().unwrap_or_else(|e| e.into_inner());
+        if which("ffmpeg").is_none() || which("ffprobe").is_none() {
+            eprintln!("skipping: ffmpeg/ffprobe not found");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("tuner-dub-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("d.mkv");
+        let ok = std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error",
+                   "-f", "lavfi", "-i", "testsrc=duration=4:size=320x180:rate=25",
+                   "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+                   "-f", "lavfi", "-i", "sine=frequency=880:duration=4",
+                   "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264", "-preset", "ultrafast",
+                   "-c:a:0", "aac", "-c:a:1", "ac3", "-metadata:s:a:0", "language=jpn",
+                   "-metadata:s:a:1", "language=eng", "-metadata:s:a:1", "title=English Dub", "-y"])
+            .arg(&src)
+            .status().unwrap().success();
+        assert!(ok, "failed to make test video");
+        let bytes = std::fs::read(&src).unwrap();
+        let app = Router::new().route("/d.mkv", get(move || async move { bytes }));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+
+        let client = reqwest::Client::new();
+        let base = start(client.clone(), Some("ffmpeg".into())).await.unwrap();
+        let enc: String = url::form_urlencoded::byte_serialize(format!("{up}/d.mkv").as_bytes()).collect();
+        let json = |t: String| serde_json::from_str::<serde_json::Value>(&t).unwrap();
+
+        let j = json(client.get(format!("{base}/tracks?u={enc}")).send().await.unwrap().text().await.unwrap());
+        assert_eq!(j["audio"].as_array().unwrap().len(), 2, "{j}");
+        assert_eq!(j["audio"][0]["lang"], "jpn");
+        assert_eq!(j["audio"][1]["title"], "English Dub");
+
+        let res = client.get(format!("{base}/hlsstart?u={enc}&mode=audio&start=0&audio=1")).send().await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let id = res.text().await.unwrap();
+        let j = json(client.get(format!("{base}/probe")).send().await.unwrap().text().await.unwrap());
+        assert_eq!(j["audio"][0]["on"], false, "{j}");
+        assert_eq!(j["audio"][1]["on"], true, "{j}");
+        let init = std::env::temp_dir().join(format!("tuner-hls-{id}")).join("init.mp4");
+        let out = std::process::Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_name:stream_tags=language", "-of", "csv=p=0"])
+            .arg(&init)
+            .output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "aac,eng");
+
+        let missing = client.get(format!("{base}/tracks?u={enc}x")).send().await.unwrap();
+        assert_eq!(missing.status(), StatusCode::BAD_GATEWAY);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

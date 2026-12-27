@@ -308,8 +308,9 @@ For movies and episodes, the player's top bar has **Audio** and **Subtitles**
 menus (the `C` key opens subtitles). They list the tracks embedded in the file
 itself:
 
-- **Audio** appears when a file has more than one audio track; pick a language or
-  codec and playback switches to it.
+- **Audio** lists the languages and dubs in the file; pick one and playback
+  switches to it. While a file plays directly, opening this menu reads the file's
+  header over a short second connection.
 - **Subtitles** lists the file's text subtitle tracks (bitmap subtitles like
   PGS/VOBSUB can't be shown). Choose one to overlay it, or **Off** to hide it.
 
@@ -341,7 +342,7 @@ itself offers several resolutions; there, a lower one does download less.
 | Area | File |
 | --- | --- |
 | Tauri commands: login/session, Xtream API proxy, stream URLs, ffmpeg resolution + diagnostics, open in VLC | `src-tauri/src/lib.rs` |
-| Local relay: byte proxy (CORS + Range), HLS playlist rewriting, ffmpeg HLS transcode with audio-track selection + WebVTT subtitle muxing, track probing (`hlsstart`/`hlsstop`/`probe`/segment serving) | `src-tauri/src/proxy.rs` |
+| Local relay: byte proxy (CORS + Range), HLS playlist rewriting, ffmpeg HLS transcode with audio-track selection + WebVTT subtitle muxing, track probing (`hlsstart`/`hlsstop`/`probe`/`tracks`/segment serving) | `src-tauri/src/proxy.rs` |
 | Saved sources — config file + per-source passwords in the OS keychain | `src-tauri/src/store.rs` |
 | UI, navigation, player, in-player browse, transcode fallback, Appearance, Settings | `src/main.ts` |
 | 30 built-in themes and the design-token definitions | `src/themes.ts` |

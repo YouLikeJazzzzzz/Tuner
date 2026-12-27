@@ -234,11 +234,14 @@ body.has-bg .topbar { border-color: transparent; }
 
 /* Player */
 .player { display: flex; flex-direction: column; align-items: stretch; background: #000; }
-.player-top { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 12px 16px; background: #000; }
+/* The title bar and control strip float over the picture, which fills the whole
+   player, so nothing is left behind when they fade out. */
+.player-top { position: absolute; inset: 0 0 auto; z-index: 8; display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 12px 16px 28px; }
 .p-title { font-weight: 600; font-size: 16px; }
-.p-epg { color: var(--muted); font-size: 13px; margin-top: 2px; }
+.p-epg { color: rgba(255,255,255,.8); font-size: 13px; margin-top: 2px; }
 .p-actions { display: flex; gap: 8px; align-items: center; }
-.p-actions button:not(.close) { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 12px; }
+.p-actions button:not(.p-opt) { background: color-mix(in srgb, var(--panel-2) 60%, transparent) !important; }
+.p-actions button:not(.close) { border: 1px solid var(--line); border-radius: 8px; padding: 7px 12px; }
 .p-menu { position: relative; }
 .p-ctl { display: inline-flex; align-items: center; gap: 7px; color: var(--text); }
 .p-ctl.on { color: var(--accent); border-color: var(--accent) !important; }
@@ -271,14 +274,18 @@ video::-webkit-media-controls-fullscreen-button { display: none !important; }
 .player.idle .player-top,
 .player.idle .tbar,
 .player.idle .p-edge { opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .25s ease, visibility 0s .25s; }
-/* A soft gradient behind the top bar so title/buttons stay legible over video. */
-.player-top { background: linear-gradient(180deg, rgba(0,0,0,.6), rgba(0,0,0,0)); }
-#video { flex: 1; width: 100%; min-height: 0; background: #000; }
+/* See-through bars: only a soft shade, so they stay legible over a bright picture. */
+.player-top { background: linear-gradient(180deg, rgba(0,0,0,.55), rgba(0,0,0,0)); }
+.player-top, .tbar { color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,.8); }
+#video { position: absolute; inset: 0; width: 100%; height: 100%; background: #000; }
+/* Lift subtitles clear of the control strip while it's showing. */
+#video::-webkit-media-text-track-container { transition: transform .25s ease; }
+.player:not(.idle):has(.tbar:not(.hidden)) #video::-webkit-media-text-track-container { transform: translateY(-52px); }
 
 /* Native engine (libmpv): mpv paints the video into the window *behind* the
    webview, so every webview layer from the window surface up to the player must
    be transparent for it to show through. The control chrome (title bar, seek
-   strip) stays opaque and floats on top. */
+   strip) floats on top. */
 html.mpv-playing,
 body.mpv-playing,
 body.mpv-playing.has-bg { background: transparent !important; }
@@ -287,12 +294,12 @@ body.mpv-playing #bg-dim,
 body.mpv-playing #app { display: none !important; }
 body.mpv-playing .player.overlay,
 body.mpv-playing .player { background: transparent; }
-/* Keep #video in the layout as the flex spacer (so the control strip stays at
-   the bottom) but transparent and empty — mpv draws the picture behind it. */
+/* #video stays in place but transparent and empty — mpv draws the picture
+   behind it. */
 body.mpv-playing #video { background: transparent; pointer-events: none; }
-.tbar { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: #000; color: var(--text); }
+.tbar { display: flex; align-items: center; gap: 12px; padding: 28px 16px 10px; position: absolute; inset: auto 0 0; z-index: 5; background: linear-gradient(0deg, rgba(0,0,0,.55), rgba(0,0,0,0)); }
 .tbar button { background: none; border: 0; font-size: 18px; line-height: 1; padding: 4px; }
-.tbar .t-time { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--muted); min-width: 48px; }
+.tbar .t-time { font-variant-numeric: tabular-nums; font-size: 13px; color: inherit; min-width: 48px; }
 .tbar .t-time:last-of-type { text-align: left; }
 .tbar .t-seek { flex: 1; accent-color: var(--accent); cursor: pointer; }
 .tbar .t-vol { width: 90px; accent-color: var(--accent); }

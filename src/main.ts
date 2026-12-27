@@ -22,6 +22,7 @@ import {
   mpvSetAudio,
   mpvSetSub,
   mpvTracks,
+  mpvLiftSubs,
   mpvSetVideoArea,
   mpvBuffering,
   mpvSetAspect,
@@ -1750,6 +1751,7 @@ function stopPlayback() {
   audioTracks = [];
   subTracks = [];
   tracksFor = "";
+  directTracksFor = "";
   closeTrackMenus();
   updateTrackButtons();
   $("tbar").classList.add("hidden");
@@ -1840,11 +1842,13 @@ function controlsPinned(): boolean {
 
 function showControls() {
   $("player").classList.remove("idle");
+  if (mpvActive()) mpvLiftSubs(true);
   if (nativeCtl && !video.controls) video.controls = true;
   clearTimeout(idleTimer);
   idleTimer = window.setTimeout(() => {
     if (!$("player").classList.contains("hidden") && !controlsPinned()) {
       $("player").classList.add("idle");
+      if (mpvActive()) mpvLiftSubs(false);
       if (nativeCtl) video.controls = false;
     }
   }, 3000);
@@ -2145,9 +2149,10 @@ interface Vod {
 let vod: Vod | null = null;
 
 // Track menus (audio / subtitles), discovered by probing the transcode.
-interface Track { i: number; lang: string; codec: string; text?: boolean }
+interface Track { i: number; lang: string; title?: string; codec: string; text?: boolean; on?: boolean }
 let audioTracks: Track[] = [];
 let subTracks: Track[] = [];
+let directTracksFor = ""; // the upstream audioTracks was read for during direct play
 let tracksFor = ""; // the upstream the current track lists were probed for
 let vodWatchdog = 0;
 let escalating = false;
@@ -2262,6 +2267,12 @@ function mpvFallback(startAt: number) {
   if (!vod) return;
   void mpvStop();
   setMpvLayout(false);
+  // mpv numbers tracks from 1 and the converter from 0, so its picks don't carry over.
+  vod.audioIdx = null;
+  vod.subIdx = null;
+  audioTracks = [];
+  subTracks = [];
+  tracksFor = "";
   const url = vod.upstream;
   if (transcodeReady && (quality != null || settings().forceTranscode || mustTranscode(vod.item.ext))) {
     void startTranscode("audio", startAt);
@@ -2274,8 +2285,8 @@ function mpvFallback(startAt: number) {
   }
 }
 
-/** Keeps mpv's picture inside the player's video area (between the title bar
- *  and the control strip) instead of under the HTML chrome. */
+/** Keeps mpv's picture in the player's video area, which is the whole window:
+ *  the title bar and control strip float over it. */
 function syncMpvVideoArea() {
   if (!mpvActive()) return;
   const r = video.getBoundingClientRect();
@@ -2289,8 +2300,8 @@ window.addEventListener("resize", () => syncMpvVideoArea());
 async function loadMpvTracks() {
   const list = await mpvTracks();
   if (!mpvActive() || !vod) return;
-  audioTracks = list.filter((t) => t.kind === "audio").map((t) => ({ i: t.id, lang: t.lang, codec: t.codec }));
-  subTracks = list.filter((t) => t.kind === "sub").map((t) => ({ i: t.id, lang: t.lang, codec: t.codec, text: true }));
+  audioTracks = list.filter((t) => t.kind === "audio").map((t) => ({ i: t.id, lang: t.lang, title: t.title, codec: t.codec }));
+  subTracks = list.filter((t) => t.kind === "sub").map((t) => ({ i: t.id, lang: t.lang, title: t.title, codec: t.codec, text: true }));
   const v = list.find((t) => t.kind === "video" && t.selected);
   if (v) setSourceSize(vod.upstream, v.w, v.h);
   const a = list.find((t) => t.kind === "audio" && t.selected);
@@ -2503,20 +2514,45 @@ async function probeTracks(forUpstream: string) {
   try {
     const r = await fetch(`${proxyBase}/probe`, { cache: "no-store" });
     const j = await r.json();
+    if (vod?.upstream !== forUpstream) return; // another title started meanwhile
     audioTracks = Array.isArray(j.audio) ? j.audio : [];
     subTracks = (Array.isArray(j.subs) ? j.subs : []).filter((s: Track) => s.text);
     tracksFor = forUpstream;
+    // ffmpeg chose the track itself; hold on to it, so turning on subtitles or
+    // changing the resolution doesn't change the language.
+    if (vod.audioIdx == null) vod.audioIdx = audioTracks.find((t) => t.on)?.i ?? null;
     if (j.video) setSourceSize(forUpstream, Number(j.video.w), Number(j.video.h));
   } catch {
+    if (vod?.upstream !== forUpstream) return;
     audioTracks = [];
     subTracks = [];
   }
   updateTrackButtons();
 }
 
+/** Reads the audio tracks of a file that's playing directly. Returns whether
+ *  that worked. */
+async function readDirectTracks(forUpstream: string): Promise<boolean> {
+  try {
+    const r = await fetch(`${proxyBase}/tracks?u=${encodeURIComponent(forUpstream)}`, { cache: "no-store" });
+    if (!r.ok) return false;
+    const j = await r.json();
+    if (!Array.isArray(j.audio)) return false;
+    if (vod?.upstream !== forUpstream || vod.stage !== "direct") return true; // moved on meanwhile
+    audioTracks = j.audio;
+    // Not `tracksFor`: subtitles still need the converter, which sets it.
+    directTracksFor = forUpstream;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function trackLabel(t: Track, fallback: string): string {
-  const lang = t.lang ? LANG_NAMES[t.lang.toLowerCase()] ?? t.lang.toUpperCase() : "";
-  const name = lang || fallback;
+  const lang = t.lang && t.lang.toLowerCase() !== "und" ? LANG_NAMES[t.lang.toLowerCase()] ?? t.lang.toUpperCase() : "";
+  // The track's own name tells apart two dubs in one language.
+  const title = t.title && t.title.toLowerCase() !== lang.toLowerCase() ? t.title : "";
+  const name = [lang, title].filter(Boolean).join(" · ") || fallback;
   return t.codec ? `${name} · ${t.codec.toUpperCase()}` : name;
 }
 
@@ -2529,12 +2565,12 @@ const LANG_NAMES: Record<string, string> = {
   pol: "Polish", pl: "Polish", tur: "Turkish", tr: "Turkish", swe: "Swedish", nor: "Norwegian", dan: "Danish", fin: "Finnish",
 };
 
-/** Shows the Audio button when there's a real choice, and the Subtitles button
- *  whenever a movie/episode is playing (subs can be switched on on demand). */
+/** Shows the Audio and Subtitles buttons whenever a movie/episode is playing. The
+ *  tracks aren't known during direct play, so the menus look them up on demand. */
 function updateTrackButtons() {
   const isVod = !!vod;
   $("btn-subs").classList.toggle("hidden", !isVod);
-  $("btn-audio").classList.toggle("hidden", !(isVod && audioTracks.length > 1));
+  $("btn-audio").classList.toggle("hidden", !isVod);
   $("btn-subs").classList.toggle("on", !!vod && vod.subIdx != null);
   $("btn-speed").classList.toggle("hidden", !isVod);
   $("btn-speed").classList.toggle("on", isVod && playbackSpeed() !== 1);
@@ -2559,12 +2595,17 @@ function toggleMenu(id: string): boolean {
 
 function renderAudioMenu() {
   const menu = $("audio-menu");
+  if (!audioTracks.length) {
+    menu.innerHTML = `<div class="p-opt-empty">Couldn't read this title's languages.</div>`;
+    return;
+  }
+  const first = mpvActive() ? 1 : 0; // mpv numbers its tracks from 1
   menu.innerHTML = audioTracks
     .map((t) => {
       const on = vod?.audioIdx === t.i || (vod?.audioIdx == null && t.i === 0);
-      return `<button class="p-opt${on ? " on" : ""}" data-audio="${t.i}">${esc(trackLabel(t, `Track ${t.i + 1}`))}</button>`;
+      return `<button class="p-opt${on ? " on" : ""}" data-audio="${t.i}">${esc(trackLabel(t, `Track ${t.i - first + 1}`))}</button>`;
     })
-    .join("");
+    .join("") + (audioTracks.length === 1 ? `<div class="p-opt-empty">This title has one language.</div>` : "");
   menu.querySelectorAll<HTMLButtonElement>("[data-audio]").forEach((b) =>
     b.addEventListener("click", () => selectAudio(Number(b.dataset.audio))),
   );
@@ -2645,8 +2686,21 @@ async function openSubMenu() {
   renderSubMenu();
 }
 
-function openAudioMenu() {
-  if (toggleMenu("audio-menu")) renderAudioMenu();
+async function openAudioMenu() {
+  if (!toggleMenu("audio-menu")) return;
+  const v = vod;
+  if (v && mpvActive()) {
+    if (tracksFor !== v.upstream) await loadMpvTracks();
+  } else if (v && tracksFor !== v.upstream && !(v.stage === "direct" && directTracksFor === v.upstream)) {
+    $("audio-menu").innerHTML = `<div class="p-opt-empty">Loading languages…</div>`;
+    if (v.stage !== "direct") await probeTracks(v.upstream);
+    else if (!(await readDirectTracks(v.upstream)) && transcodeReady && vod === v && v.stage === "direct") {
+      // Some providers refuse a second connection; the converter needs only one.
+      await startTranscode("audio", currentVodTime() || 0);
+      if (vod === v) await probeTracks(v.upstream);
+    }
+  }
+  if (vod === v) renderAudioMenu();
 }
 
 // ---------- Playback speed (movies & episodes) ----------
