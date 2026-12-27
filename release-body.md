@@ -1,21 +1,17 @@
-<img width="3200" height="1800" alt="Tuner v1.3.7 — Your screen, your picture." src="https://raw.githubusercontent.com/YouLikeJazzzzzz/Tuner/v1.3.7/.github/release-banners/v1.3.7.png" />
+<img width="3200" height="1800" alt="Tuner v1.3.8 — Your language, your pick." src="https://raw.githubusercontent.com/YouLikeJazzzzzz/Tuner/v1.3.8/.github/release-banners/v1.3.8.png" />
 
-**Your screen, your picture.** The player has two new menus in the top bar: one for the aspect ratio, one for the resolution.
+**Your language, your pick.** Dubs and audio languages are back within reach on Windows, and the picture now fills the whole screen.
 
 ### What changed
-- **Choose the aspect ratio.** The new Aspect menu works for movies, episodes and live TV, and Tuner remembers your choice.
-  - **Original** shows the whole picture, with black bars if needed.
-  - **Fill** shrinks the bars and trims the edges a little.
-  - **Cover** removes the bars by cropping the edges.
-  - **Stretch to screen** removes the bars without cropping, by stretching the picture.
-- **Pick a resolution.** The new Quality menu offers 4K, 1440p, 1080p, 720p, 480p and 120p for movies and episodes, up to the resolution of the video itself. Your pick carries over to the next episode.
-- **Live channels too, when they support it.** If a channel comes in several resolutions, you can pick one or leave it on Auto.
-- **Smoother switching.** Changing title, track or resolution quickly no longer risks stopping the new video.
-- **Better 10-bit support.** Videos in 10-bit color that need a full conversion now come out in a format the player can show.
+- **The Audio menu is back on Windows.** It only showed up when a video was being converted, so most movies and episodes never had it. Now it's there for every movie and episode, and lists the languages and dubs in the file.
+- **Clearer track names.** If a dub has its own name, such as "Latin American", the menu shows it.
+- **Switching to a dub no longer risks silence on Windows.** Some files mix audio formats, and picking the other language could leave you without sound.
+- **Stretch and Cover fill the whole screen.** The picture used to stop at the control bars, which left black strips once they faded out. It now runs edge to edge underneath them.
+- **See-through controls.** The bars at the top and bottom are transparent, and subtitles move up while the bottom bar is showing.
 
 ### Notes
-- For movies and episodes, Tuner makes the lower resolutions on your computer, so they don't use less internet data.
-- Resolutions higher than the video are grayed out, because they wouldn't add any detail.
+- You can only switch to languages that are in the file your provider sends.
+- When you switch language on Windows, playback reloads for a moment at the same spot.
 - macOS builds are Apple Silicon only.
 
 ---
