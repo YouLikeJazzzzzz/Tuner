@@ -94,6 +94,11 @@ async function dubs(id) {
     await sleep(7000); const s = await state(); note(`${label} | dub ${id} -> ${i ? "English" : "Japanese"}: t=${s.t} w=${s.w} loading=${s.load} err=${s.err.slice(0, 200)} tone=${await tone()} ${await audioMenu()}`);
     await page.evaluate(() => document.body.click());
   }
+  const box = () => page.evaluate(() => { const r = document.getElementById("video").getBoundingClientRect(); return `video=${r.x},${r.y},${r.width}x${r.height} window=${innerWidth}x${innerHeight} fullscreen=${!!document.fullscreenElement} full=${r.x === 0 && r.y === 0 && r.width === innerWidth && r.height === innerHeight}`; });
+  note(`${label} | box windowed: ${await box()}`);
+  await page.click("#p-full", { force: true }).catch((e) => note("full: " + e.message.slice(0, 80))); await sleep(2000);
+  note(`${label} | box fullscreen: ${await box()}`);
+  await page.evaluate(() => document.exitFullscreen?.().catch(() => {})); await sleep(1500);
   for (const a of ["stretch", "cover", "fit"]) {
     await page.evaluate((x) => { document.getElementById("btn-aspect").click(); document.querySelector(`[data-aspect=${x}]`).click(); }, a);
     note(`${label} | ${a}: ` + await page.evaluate(() => { const v = document.getElementById("video"), r = v.getBoundingClientRect(), c = getComputedStyle(v), b = getComputedStyle(document.getElementById("tbar")); return `video=${r.x},${r.y},${r.width}x${r.height} window=${innerWidth}x${innerHeight} fit=${c.objectFit} pad=${c.padding} bar=${b.backgroundColor}/${b.position}`; }));
