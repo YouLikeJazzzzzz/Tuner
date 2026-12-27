@@ -569,23 +569,13 @@ async fn hls_stop(State(st): State<ProxyState>, Path(token): Path<String>) -> Re
 /// from the active ffmpeg's own log (so no second connection to the provider).
 /// Returns `{ "audio": [...], "subs": [...], "video": {w, h} | null }` (`video` is
 /// the source's picture size); each track entry has `i` (the 0-based
-<<<<<<< HEAD
-/// index within its type, for 0:a:i / 0:s:i), `lang`, `codec`, and for subs
-/// `text` (whether it can become WebVTT).
-=======
 /// index within its type, for 0:a:i / 0:s:i), `lang`, `title`, `codec`, for audio
 /// `on` (whether it's the one being converted), and for subs `text` (whether it
 /// can become WebVTT).
->>>>>>> fix/audio-tracks-and-overlay
 async fn probe(State(st): State<ProxyState>, Path(token): Path<String>) -> Response {
     if token != st.token {
         return fail(StatusCode::FORBIDDEN, "bad token");
     }
-<<<<<<< HEAD
-    let log = std::fs::read_to_string(std::env::temp_dir().join("tuner-ffmpeg.log")).unwrap_or_default();
-    let (audio, subs) = parse_streams(&log);
-    let video = parse_video_size(&log).map(|(w, h)| serde_json::json!({ "w": w, "h": h }));
-=======
     let log = std::fs::read(std::env::temp_dir().join("tuner-ffmpeg.log")).unwrap_or_default();
     track_list(&String::from_utf8_lossy(&log))
 }
@@ -618,7 +608,6 @@ async fn tracks(
 fn track_list(log: &str) -> Response {
     let (audio, subs) = parse_streams(log);
     let video = parse_video_size(log).map(|(w, h)| serde_json::json!({ "w": w, "h": h }));
->>>>>>> fix/audio-tracks-and-overlay
     let body = serde_json::json!({ "audio": audio, "subs": subs, "video": video }).to_string();
     let mut res = (StatusCode::OK, body).into_response();
     res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));

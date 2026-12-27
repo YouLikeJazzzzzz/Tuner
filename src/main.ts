@@ -2300,13 +2300,8 @@ window.addEventListener("resize", () => syncMpvVideoArea());
 async function loadMpvTracks() {
   const list = await mpvTracks();
   if (!mpvActive() || !vod) return;
-<<<<<<< HEAD
-  audioTracks = list.filter((t) => t.kind === "audio").map((t) => ({ i: t.id, lang: t.lang, codec: t.codec }));
-  subTracks = list.filter((t) => t.kind === "sub").map((t) => ({ i: t.id, lang: t.lang, codec: t.codec, text: true }));
-=======
   audioTracks = list.filter((t) => t.kind === "audio").map((t) => ({ i: t.id, lang: t.lang, title: t.title, codec: t.codec }));
   subTracks = list.filter((t) => t.kind === "sub").map((t) => ({ i: t.id, lang: t.lang, title: t.title, codec: t.codec, text: true }));
->>>>>>> fix/audio-tracks-and-overlay
   const v = list.find((t) => t.kind === "video" && t.selected);
   if (v) setSourceSize(vod.upstream, v.w, v.h);
   const a = list.find((t) => t.kind === "audio" && t.selected);
@@ -2523,12 +2518,9 @@ async function probeTracks(forUpstream: string) {
     audioTracks = Array.isArray(j.audio) ? j.audio : [];
     subTracks = (Array.isArray(j.subs) ? j.subs : []).filter((s: Track) => s.text);
     tracksFor = forUpstream;
-<<<<<<< HEAD
-=======
     // ffmpeg chose the track itself; hold on to it, so turning on subtitles or
     // changing the resolution doesn't change the language.
     if (vod.audioIdx == null) vod.audioIdx = audioTracks.find((t) => t.on)?.i ?? null;
->>>>>>> fix/audio-tracks-and-overlay
     if (j.video) setSourceSize(forUpstream, Number(j.video.w), Number(j.video.h));
   } catch {
     if (vod?.upstream !== forUpstream) return;
@@ -2694,10 +2686,6 @@ async function openSubMenu() {
   renderSubMenu();
 }
 
-<<<<<<< HEAD
-function openAudioMenu() {
-  if (toggleMenu("audio-menu")) renderAudioMenu();
-=======
 async function openAudioMenu() {
   if (!toggleMenu("audio-menu")) return;
   const v = vod;
@@ -2713,7 +2701,6 @@ async function openAudioMenu() {
     }
   }
   if (vod === v) renderAudioMenu();
->>>>>>> fix/audio-tracks-and-overlay
 }
 
 // ---------- Playback speed (movies & episodes) ----------
