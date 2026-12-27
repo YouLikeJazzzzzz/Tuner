@@ -277,6 +277,8 @@ video::-webkit-media-controls-fullscreen-button { display: none !important; }
 /* See-through bars: only a soft shade, so they stay legible over a bright picture. */
 .player-top { background: linear-gradient(180deg, rgba(0,0,0,.55), rgba(0,0,0,0)); }
 .player-top, .tbar { color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,.8); }
+/* The page behind may scroll; its scrollbar would take a strip off the picture. */
+html:has(.player:not(.hidden)), body:has(.player:not(.hidden)) { overflow: hidden; }
 #video { position: absolute; inset: 0; width: 100%; height: 100%; background: #000; }
 /* Lift subtitles clear of the control strip while it's showing. */
 #video::-webkit-media-text-track-container { transition: transform .25s ease; }
